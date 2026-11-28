@@ -181,7 +181,11 @@ def test_dataset_catalogue_lists_domains_and_datasets():
 def test_dataset_download_goes_to_the_cache_and_is_reused(tmp_path, monkeypatch):
     datasets = pytest.importorskip("biblium.datasets")
     monkeypatch.setenv(sources.DATASET_DIR_ENV, str(tmp_path / "cache"))
-    name = next(n for n in datasets.DATASETS if sources.dataset_file(n) is None)
+    # Biblium may ship every dataset; point it at an empty folder so that the
+    # test exercises the download whatever the installed release bundles.
+    monkeypatch.setattr(datasets, "DATA_DIR", str(tmp_path / "not-bundled"))
+    name = next(iter(datasets.DATASETS))
+    assert sources.dataset_file(name) is None
     urls = []
 
     def fetch_json(url):
@@ -212,7 +216,11 @@ def test_dataset_download_rejects_unknown_names(tmp_path, monkeypatch):
 def test_dataset_download_reports_an_empty_answer(tmp_path, monkeypatch):
     datasets = pytest.importorskip("biblium.datasets")
     monkeypatch.setenv(sources.DATASET_DIR_ENV, str(tmp_path))
-    name = next(n for n in datasets.DATASETS if sources.dataset_file(n) is None)
+    # Biblium may ship every dataset; point it at an empty folder so that the
+    # test exercises the download whatever the installed release bundles.
+    monkeypatch.setattr(datasets, "DATA_DIR", str(tmp_path / "not-bundled"))
+    name = next(iter(datasets.DATASETS))
+    assert sources.dataset_file(name) is None
     with pytest.raises(Exception):
         sources.download_dataset(
             name, fetch_json=lambda url: {"results": [], "meta": {}})
