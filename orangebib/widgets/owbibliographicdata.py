@@ -120,6 +120,9 @@ SAMPLE_DATASETS = {
     "scopus": {"name": "Scopus Sample", "filename": "scopus dataset.csv", "db": "scopus", "records": "~200"},
     "wos": {"name": "WoS Sample", "filename": "wos dataset.txt", "db": "wos", "records": "~500"},
     "openalex": {"name": "OpenAlex Sample", "filename": "open alex dataset.csv", "db": "oa", "records": "~600"},
+    # A dataset chosen from the catalogue of biblium.datasets (see the two
+    # combo boxes below the radio buttons).
+    "catalogue": {"name": "Domain dataset", "filename": None, "db": "oa", "records": "~200, OpenAlex"},
 }
 
 SEARCH_BY_OPTIONS = ["Keywords", "Author", "Institution", "ISSN/Journal", "DOI List"]
@@ -537,13 +540,15 @@ class OWBibliographicData(OWWidget):
     category = "Biblium"
     
     class Outputs:
-        data = Output("Data", Table)
+        data = Output("Data", Table, default=True)
         overlap = Output("Source Overlap", Table,
                          doc="Records per combination of source databases "
                              "(only when databases are combined)")
     
     # Settings
     selected_sample = settings.Setting("none")
+    dataset_domain = settings.Setting("")
+    dataset_name = settings.Setting("")
     recent_files = settings.Setting([])
     selected_database = settings.Setting("Auto-detect")
     preprocess_level = settings.Setting(2)
@@ -920,6 +925,35 @@ class OWBibliographicData(OWWidget):
             if key == self.selected_sample:
                 rb.setChecked(True)
         self.sample_buttons.buttonClicked.connect(self._on_sample_selected)
+        
+        # Domain datasets: catalogue of small OpenAlex samples in Biblium.
+        self._catalogue = bibsources.dataset_catalogue()
+        self.domain_combo = QComboBox()
+        self.dataset_combo = QComboBox()
+        self.dataset_note = QLabel("")
+        self.dataset_note.setWordWrap(True)
+        self.dataset_note.setStyleSheet("color: gray; font-size: 10px;")
+        if self._catalogue:
+            domains = bibsources.dataset_domains()
+            self.domain_combo.addItems(domains)
+            if self.dataset_domain in domains:
+                self.domain_combo.setCurrentText(self.dataset_domain)
+            self.domain_combo.currentTextChanged.connect(self._on_domain_changed)
+            self.dataset_combo.currentIndexChanged.connect(self._on_dataset_changed)
+            cat_grid = QGridLayout()
+            cat_grid.addWidget(QLabel("Domain:"), 0, 0)
+            cat_grid.addWidget(self.domain_combo, 0, 1)
+            cat_grid.addWidget(QLabel("Dataset:"), 1, 0)
+            cat_grid.addWidget(self.dataset_combo, 1, 1)
+            cat_grid.addWidget(self.dataset_note, 2, 0, 1, 2)
+            cat_grid.setColumnStretch(1, 1)
+            samples_layout.addLayout(cat_grid)
+            self._fill_dataset_combo()
+        else:
+            for btn in self.sample_buttons.buttons():
+                if btn.property("sample_key") == "catalogue":
+                    btn.setEnabled(False)
+                    btn.setToolTip(f"Needs biblium>={bibsources.MIN_BIBLIUM}")
         layout.addWidget(samples_group)
         
         # File selection
@@ -1317,6 +1351,38 @@ class OWBibliographicData(OWWidget):
         }
         self.query_hint.setText(hints.get(st, ""))
     
+    def _fill_dataset_combo(self):
+        """Show the datasets of the chosen domain."""
+        domain = self.domain_combo.currentText()
+        self.dataset_domain = domain
+        wanted = self.dataset_name
+        self.dataset_combo.blockSignals(True)
+        self.dataset_combo.clear()
+        for entry in self._catalogue:
+            if entry["domain"] == domain:
+                self.dataset_combo.addItem(entry["title"], entry["name"])
+        idx = self.dataset_combo.findData(wanted)
+        self.dataset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.dataset_combo.blockSignals(False)
+        self._on_dataset_changed()
+    
+    def _on_domain_changed(self, *_):
+        self._fill_dataset_combo()
+    
+    def _on_dataset_changed(self, *_):
+        name = self.dataset_combo.currentData() or ""
+        self.dataset_name = name
+        entry = next((e for e in self._catalogue if e["name"] == name), None)
+        if entry is None:
+            self.dataset_note.setText("")
+            return
+        if bibsources.dataset_file(name):
+            where = "On this computer."
+        else:
+            where = ("Downloaded from OpenAlex on first use (needs the "
+                     "OpenAlex API key from the API tab), then kept on this computer.")
+        self.dataset_note.setText(f"{entry['description']} {where}")
+    
     def _on_sample_selected(self, btn):
         key = btn.property("sample_key")
         self.selected_sample = key
@@ -1460,6 +1526,24 @@ class OWBibliographicData(OWWidget):
         if self._current_file:
             filepath = self._current_file
             db = DATABASE_OPTIONS.get(self.selected_database, "")
+        elif self.selected_sample == "catalogue":
+            name = self.dataset_name
+            if not name:
+                self.Error.load_error("Choose a domain dataset")
+                return
+            filepath = bibsources.dataset_file(name)
+            if filepath is None:
+                self.status_label.setText("Downloading the dataset from OpenAlex...")
+                QApplication.processEvents()
+                try:
+                    filepath = bibsources.download_dataset(
+                        name, api_key=self.api_key_edit.text())
+                except Exception as e:  # noqa: BLE001
+                    self.Error.load_error(str(e))
+                    self.status_label.setText(f"Error: {e}")
+                    return
+                self._on_dataset_changed()
+            db = "oa"
         elif self.selected_sample != "none":
             if not HAS_BIBLIUM:
                 self.Error.load_error("Biblium required for samples")

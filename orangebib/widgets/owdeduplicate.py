@@ -87,12 +87,12 @@ class OWDeduplicate(OWWidget):
     category = "Biblium"
 
     class Inputs:
-        data = Input("Data", Table, doc="Primary bibliographic table")
+        data = Input("Data", Table, default=True, doc="Primary bibliographic table")
         data2 = Input("Data 2", Table, doc="Second source (optional)")
         data3 = Input("Data 3", Table, doc="Third source (optional)")
 
     class Outputs:
-        deduplicated = Output("Deduplicated", Table, doc="Merged, unique records")
+        deduplicated = Output("Deduplicated", Table, default=True, doc="Merged, unique records")
         flagged = Output("Flagged Duplicates", Table,
                          doc="All records with duplicate flags")
         merge_log = Output("Merge Log", Table, doc="Which records were merged")

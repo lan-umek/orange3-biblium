@@ -184,7 +184,7 @@ class OWConceptBuilder(OWWidget):
         data = Input("Data", Table, doc="Bibliographic data table")
     
     class Outputs:
-        data = Output("Data", Table, doc="Data with concept variables")
+        data = Output("Data", Table, default=True, doc="Data with concept variables")
         concept_matches = Output("Concept Matches", Table, doc="Documents matching any concept")
         selected = Output("Selected Documents", Table, doc="Docs for the clicked concept / overlap cell")
     

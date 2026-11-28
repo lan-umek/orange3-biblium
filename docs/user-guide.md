@@ -1,10 +1,10 @@
 # User guide
 
 Orange3-Biblium adds 81 widgets to Orange. Nobody needs all of them at once.
-This guide shows how the widgets are organised, gives five small workflows to
+This guide shows how the widgets are organized, gives five small workflows to
 start from, and collects practices that keep an analysis sound and repeatable.
 
-## How the widgets are organised
+## How the widgets are organized
 
 The **Biblium** section of Orange's toolbox lists the widgets in the order in
 which an analysis usually proceeds. They fall into nine functional groups.
@@ -19,14 +19,14 @@ which an analysis usually proceeds. They fall into nine functional groups.
 | 6. Networks (13) | Build and explore relational structure | Network Co-occurrence, Plot Bibliometric Network, Field Networks, Citation Network, Historiograph, Co-citation Network, Bibliographic Coupling, Collaboration Network, Main Path Analysis, Diachronic Network, Embedding Landscape, Entity Relationships, K-Fields Plot |
 | 7. Geography, SDGs and disciplines (5) | Map countries, goals and fields | Geographic Analysis, Discipline Analysis, SDG Identifier, SDG Networks, SDG Drift |
 | 8. Groups, comparison and inference (13) | Compare subgroups and test differences | Group Counts, Group Counts Plot, Group Statistics, Group Intersections, Group Associations, Crosstabs, Compare Means, Comparative Analysis, Benchmarking, Permutation Inference, Logistic Regression, Factorial Analysis, Document Clustering |
-| 9. Specialised, external and output (7) | Audit, describe and report | Altmetrics Analysis, Open Science, Integrity Audit, AI Describe, Literature Matrix, Report Generator, HTML Dashboard |
+| 9. Specialized, external and output (7) | Audit, describe and report | Altmetrics Analysis, Open Science, Integrity Audit, AI Describe, Literature Matrix, Report Generator, HTML Dashboard |
 
 A first analysis needs only groups 1 and 2. Add a group when a question calls
 for it.
 
 ## Five starter workflows
 
-Each workflow has two to four widgets and answers one question. Build one,
+Each workflow has two or three widgets and answers one question. Build one,
 check that its output makes sense, and only then add the next. The workflow
 in Figure 4 of the article places several such branches side by side.
 

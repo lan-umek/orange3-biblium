@@ -156,7 +156,7 @@ class OWPermutationTest(BaseBibliumWidget):
     ]
 
     class Inputs:
-        data = Input("Data", Table, doc="Bibliographic data table")
+        data = Input("Data", Table, default=True, doc="Bibliographic data table")
         group_matrix = Input(
             "Group Matrix", Table, doc="Document × group binary matrix",
         )

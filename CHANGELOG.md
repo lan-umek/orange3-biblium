@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.1
+
+### New
+- Bibliographic Data, **Load Data** tab: **Domain dataset**. Choose a domain
+  and one of the small OpenAlex samples of Biblium's dataset catalogue (about
+  200 records each; topics and journals in public administration, medicine,
+  sociology, economics, law, computer science, mathematics, information
+  science and other fields). A dataset shipped with Biblium is used as it is;
+  any other is downloaded from OpenAlex on first use, with the OpenAlex API
+  key, and kept in the user's home folder (`~/.orange3-biblium/datasets`, or
+  the folder named by `ORANGEBIB_DATASET_DIR`).
+
+### Changed
+- **Collaboration Network** rewritten: collaboration between countries,
+  institutions or authors; countries are taken from a country column when one
+  exists and otherwise parsed from affiliations; institutions are extracted
+  from affiliations; new collaboration indicators per unit (documents,
+  SCP/MCP or single/multi-unit documents, collaboration share, partners,
+  total link strength); new **Edge Data** output for Plot Bibliometric
+  Network; only columns that fit the chosen level are offered. The
+  computation is free of Orange and Qt and tested in
+  `tests/test_collaboration.py`.
+- Main input and output channels named *Data* (and *Deduplicated*) are now
+  marked as default, so connecting such widgets links Data to Data without
+  the link dialog (Bibliographic Data, Setup Groups, Plot Bibliometric
+  Network, Deduplicate & Merge, Permutation Inference, Concept Builder,
+  PA Concepts, SDG Identifier, Research Classifier, Document Clustering,
+  Reference Diversity, Report Generator, AI Describe).
+- **Citation Network**: hovering over a node shows the document (title,
+  authors, year, source, citations); clicking a node keeps its details below
+  the plot.
+- **Thematic Evolution**: *Author Keywords* is the default keywords column.
+
+### Fixed
+- **Setup Groups**: custom year cutpoints are now saved with the workflow.
+  Until now they were applied but not stored, so a reopened workflow fell
+  back to equal-width periods.
+- `examples/SoftwareX_figures.ows`: the three periods of the article
+  (–2008, 2009–2014, 2015–) are stored in Setup Groups; Select Columns is
+  linked to the Data input of Test and Score, which was missing, and the
+  publication year is no longer among the features; Entity Relationships
+  (Figure 3) is part of the workflow.
+
 ## 0.4.0
 Follows Biblium 2.19.1, which is now the minimum required version.
 

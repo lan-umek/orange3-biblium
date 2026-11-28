@@ -8,7 +8,7 @@ counts, statistics, citation and network analysis, SDG and methodology
 classification, to interactive reports and an HTML dashboard. It wraps the
 [Biblium](https://github.com/lan-umek/biblium) analysis engine.
 
-> Status: research software, **0.4.0** (beta). Requires `biblium` ≥ 2.19.1 and Python ≥ 3.10.
+> Status: research software, **0.4.1** (beta). Requires `biblium` ≥ 2.19.1 and Python ≥ 3.10.
 
 ## Highlights
 

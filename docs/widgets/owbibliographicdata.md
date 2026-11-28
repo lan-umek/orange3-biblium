@@ -49,7 +49,8 @@ The widget offers several input modes:
   choose which records are returned when the query matches more records than
   *Max Results* (see *Ordering of OpenAlex results* below).
 - **SICRIS / COBISS** — load Slovenian personal/institutional bibliographies.
-- **Sample datasets** — small bundled corpora for learning and testing.
+- **Sample datasets** — small bundled corpora for learning and testing, and
+  **domain datasets** from many disciplines (see *Domain datasets* below).
 
 ## Controls
 
@@ -70,6 +71,23 @@ categories, Title/Abstract) fields:
 - **Extra stopwords** — a quick comma-separated list for ad-hoc terms.
 - **Synonyms / thesaurus** — rules (`old = new`) that merge keyword variants
   into a single canonical form.
+
+## Domain datasets
+
+Besides the three bundled samples, the *Sample Datasets* box offers **Domain
+dataset**: about 200 OpenAlex records on a topic or from a journal, chosen by
+**Domain** (public administration, medicine, sociology, economics, law,
+computer science, mathematics, information science and others) and
+**Dataset**. They are meant for teaching and for trying a workflow on
+literature from a familiar field.
+
+A dataset that is shipped with Biblium loads at once. Any other is downloaded
+from OpenAlex the first time it is loaded, which needs the OpenAlex API key
+(see below), and is then kept in the folder `.orange3-biblium/datasets` in
+your home folder, so later loads work offline. The note under the two boxes
+says which case applies. Each dataset holds the most cited records matching
+its query at the time of download, so two downloads made at different times
+can differ.
 
 ## Combining databases
 

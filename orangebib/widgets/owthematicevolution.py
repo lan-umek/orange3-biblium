@@ -40,6 +40,20 @@ PALETTE = ["#4a90d9", "#e8743b", "#5aa454", "#c0504d", "#8064a2", "#1aa8a8",
            "#d9a441", "#9b59b6", "#16a085", "#e74c3c", "#2c3e50", "#f39c12"]
 
 
+def _keyword_column_rank(name):
+    """Sort key that puts Author Keywords first (the default for thematic
+    evolution), then other keyword columns, then the remaining entity columns.
+    The sort is stable, so columns of equal rank keep their table order."""
+    low = str(name).lower().strip()
+    if low in ("author keywords", "author_keywords", "de"):
+        return 0
+    if "author" in low and "keyword" in low:
+        return 1
+    if "keyword" in low:
+        return 2
+    return 3
+
+
 def _table_to_df(table):
     if table is None or len(table) == 0:
         return pd.DataFrame()
@@ -269,7 +283,8 @@ class OWThematicEvolution(OWWidget):
     def _entity_columns(self):
         if self._df is None:
             return []
-        return [c for c in self._df.columns if any(k in str(c).lower() for k in ENTITY_PATTERNS)]
+        ent = [c for c in self._df.columns if any(k in str(c).lower() for k in ENTITY_PATTERNS)]
+        return sorted(ent, key=_keyword_column_rank)
 
     def _year_col(self):
         for c in (self._df.columns if self._df is not None else []):

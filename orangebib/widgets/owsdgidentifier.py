@@ -303,7 +303,7 @@ class OWSDGIdentifier(OWWidget):
         data = Input("Data", Table, doc="Bibliographic data table")
     
     class Outputs:
-        data = Output("Data", Table, doc="Data with SDG variables")
+        data = Output("Data", Table, default=True, doc="Data with SDG variables")
         sdg_summary = Output("SDG Summary", Table, doc="Summary of SDG distribution")
         sdg_documents = Output("SDG Documents", Table, doc="Documents with at least one SDG")
     

@@ -556,6 +556,19 @@ class OWCitationNetwork(OWWidget):
             self.graph.hideAxis("bottom"); self.graph.hideAxis("left")
             self.graph.setAspectLocked(False)
             self.mainArea.layout().addWidget(self.graph)
+            # hover tooltip and click-to-show document details
+            self._scatter = None
+            self._spot_nodes = []
+            self._tip = pg.TextItem(color="k", fill=pg.mkBrush(255, 255, 220, 235),
+                                    anchor=(0, 1))
+            self._tip.setZValue(100)
+            self._tip.hide()
+            self.graph.scene().sigMouseMoved.connect(self._on_hover)
+            self.doc_info = QLabel("Hover over a node to see the document; "
+                                   "click it to keep its details here.")
+            self.doc_info.setWordWrap(True)
+            self.doc_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.mainArea.layout().addWidget(self.doc_info)
         else:
             self.mainArea.layout().addWidget(
                 QLabel("pyqtgraph not available — plotting disabled"))
@@ -854,10 +867,85 @@ class OWCitationNetwork(OWWidget):
             base = ttl[:30]
         return base or str(n)[:18]
 
+    # ------------------------------------------------------- node details
+    def _doc_details(self, n, html=False):
+        """Title, authors, year, source and citations of document node *n*."""
+        if self._G is None or n not in self._G:
+            return ""
+        d = self._G.nodes[n]
+        title = str(d.get("title", "") or n).strip()
+        author = str(d.get("author", "") or "").strip()
+        if len(author) > 80:
+            author = author[:77] + "..."
+        yr = d.get("year", "") or ""
+        try:
+            yr = str(int(float(yr))) if float(yr) > 0 else ""
+        except (TypeError, ValueError):
+            yr = str(yr)
+        src = str(d.get("source", "") or "").strip()
+        cit = d.get("citations", None)
+        bits = [x for x in (author, yr, src) if x]
+        extra = []
+        if cit not in (None, ""):
+            try:
+                extra.append(f"cited by {int(float(cit))}")
+            except (TypeError, ValueError):
+                pass
+        if self._G.is_directed():
+            extra.append(f"in this network: cited by {self._G.in_degree(n)}, "
+                         f"cites {self._G.out_degree(n)}")
+        doi = str(d.get("doi", "") or "").strip()
+        if doi.lower() in ("nan", "none"):
+            doi = ""
+        if src.lower() in ("nan", "none"):
+            src = ""
+            bits = [x for x in (author, yr) if x]
+        if html:
+            from html import escape
+            lines = [f"<b>{escape(title)}</b>"]
+            if bits:
+                lines.append(escape(", ".join(bits)))
+            if extra:
+                lines.append(escape("; ".join(extra)))
+            if doi:
+                lines.append(escape("DOI: " + doi))
+            return "<br>".join(lines)
+        wrapped, line = [], ""
+        for w in title.split():
+            if len(line) + len(w) > 60:
+                wrapped.append(line); line = w
+            else:
+                line = (line + " " + w).strip()
+        if line:
+            wrapped.append(line)
+        lines = wrapped[:4] + ([", ".join(bits)] if bits else []) + (["; ".join(extra)] if extra else [])
+        return "\n".join(lines)
+
+    def _on_hover(self, pos):
+        if self._scatter is None or self._G is None:
+            return
+        if not self.graph.sceneBoundingRect().contains(pos):
+            self._tip.hide(); return
+        vb = self.graph.getPlotItem().vb
+        mp = vb.mapSceneToView(pos)
+        pts = self._scatter.pointsAt(mp)
+        if len(pts):
+            self._tip.setText(self._doc_details(pts[0].data()))
+            self._tip.setPos(mp.x(), mp.y())
+            self._tip.show()
+        else:
+            self._tip.hide()
+
+    def _on_click(self, _item, points, *args):
+        if not len(points):
+            return
+        self.doc_info.setText(self._doc_details(points[0].data(), html=True))
+
     def _redraw(self):
         if not HAS_PG or not hasattr(self, "graph"):
             return
         self.graph.clear()
+        self._scatter = None
         # show a year axis only for the chronological layout
         if self.layout_index == 1:
             self.graph.showAxis("bottom")
@@ -915,10 +1003,14 @@ class OWCitationNetwork(OWWidget):
                                    int(200 - 120 * t))
             spots.append({"pos": pos[n], "size": sizes[i], "brush": brush,
                           "pen": pg.mkPen("w", width=0.5),
-                          "data": str(G.nodes[n].get("title", n))[:60]})
+                          "data": n})
         sc = pg.ScatterPlotItem(hoverable=True, tip=None)
         sc.addPoints(spots)
+        sc.sigClicked.connect(self._on_click)
         self.graph.addItem(sc)
+        self._scatter = sc
+        self._tip.hide()
+        self.graph.addItem(self._tip)
         if self.show_labels:
             order = sorted(range(len(nodes)),
                            key=lambda i: -(G.nodes[nodes[i]].get("citations", 0) or 0))

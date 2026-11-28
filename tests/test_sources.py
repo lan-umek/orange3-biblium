@@ -157,6 +157,68 @@ def test_openalex_auth_error_messages():
     assert "rejected the API key" in rejected
 
 
+# ---------------------------------------------------------------- datasets --
+
+def _work(i):
+    return {"id": f"https://openalex.org/W{i}", "doi": f"https://doi.org/10.1/{i}",
+            "title": f"Title {i}", "display_name": f"Title {i}",
+            "publication_year": 2020, "cited_by_count": 100 - i, "type": "article",
+            "authorships": [{"author": {"display_name": f"Author {i}"}}]}
+
+
+def test_dataset_catalogue_lists_domains_and_datasets():
+    pytest.importorskip("biblium.datasets")
+    catalogue = sources.dataset_catalogue()
+    assert len(catalogue) >= 40
+    names = [e["name"] for e in catalogue]
+    assert len(names) == len(set(names))
+    assert {"name", "domain", "title", "description", "kind", "n", "available"} <= set(catalogue[0])
+    domains = sources.dataset_domains()
+    assert "Public administration" in domains and "Information science" in domains
+    assert domains == list(dict.fromkeys(e["domain"] for e in catalogue))
+
+
+def test_dataset_download_goes_to_the_cache_and_is_reused(tmp_path, monkeypatch):
+    datasets = pytest.importorskip("biblium.datasets")
+    monkeypatch.setenv(sources.DATASET_DIR_ENV, str(tmp_path / "cache"))
+    name = next(n for n in datasets.DATASETS if sources.dataset_file(n) is None)
+    urls = []
+
+    def fetch_json(url):
+        urls.append(url)
+        return {"results": [_work(i) for i in range(5)], "meta": {"next_cursor": None}}
+
+    path = sources.download_dataset(name, fetch_json=fetch_json)
+    assert os.path.dirname(path) == str(tmp_path / "cache")
+    assert sources.dataset_file(name) == path
+    assert len(urls) == 1 and "api.openalex.org/works" in urls[0]
+    assert "api_key" not in urls[0]                 # the key never goes into the URL
+    pd = pytest.importorskip("pandas")
+    assert len(pd.read_csv(path)) == 5
+    entry = next(e for e in sources.dataset_catalogue() if e["name"] == name)
+    assert entry["available"] is True
+    # a second request does not download again
+    again = sources.download_dataset(name, fetch_json=lambda url: 1 / 0)
+    assert again == path
+
+
+def test_dataset_download_rejects_unknown_names(tmp_path, monkeypatch):
+    pytest.importorskip("biblium.datasets")
+    monkeypatch.setenv(sources.DATASET_DIR_ENV, str(tmp_path))
+    with pytest.raises(KeyError):
+        sources.download_dataset("no_such_dataset", fetch_json=lambda url: {})
+
+
+def test_dataset_download_reports_an_empty_answer(tmp_path, monkeypatch):
+    datasets = pytest.importorskip("biblium.datasets")
+    monkeypatch.setenv(sources.DATASET_DIR_ENV, str(tmp_path))
+    name = next(n for n in datasets.DATASETS if sources.dataset_file(n) is None)
+    with pytest.raises(Exception):
+        sources.download_dataset(
+            name, fetch_json=lambda url: {"results": [], "meta": {}})
+    assert sources.dataset_file(name) is None
+
+
 # ----------------------------------------------------------------- version --
 
 def test_version_tuple():

@@ -124,7 +124,7 @@ class OWDocClustering(OWWidget):
         data = Input("Data", Table, doc="Bibliographic data")
 
     class Outputs:
-        data = Output("Data", Table, doc="Input data with a Cluster column")
+        data = Output("Data", Table, default=True, doc="Input data with a Cluster column")
         summary = Output("Cluster Summary", Table, doc="Cluster sizes")
         selected = Output("Selected Documents", Table, doc="Documents in the selected clusters")
 

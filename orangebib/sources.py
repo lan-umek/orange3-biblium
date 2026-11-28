@@ -17,6 +17,12 @@ follow Biblium 2.19.1:
   ``OPENALEX_API_KEY`` environment variable or from the system credential
   store, and is sent as a request header so that it never appears in a URL,
   an error message or a saved workflow.
+- **Domain datasets** (``dataset_catalogue``, ``dataset_file``,
+  ``download_dataset``). Biblium 2.19.1 carries a catalogue of small OpenAlex
+  samples (about 200 records each) for many disciplines and journals. A
+  dataset shipped with Biblium is used as it is; any other is downloaded from
+  OpenAlex on first use and kept in the user's home folder, so it is fetched
+  only once.
 - **Combining exports from several databases** (``combine_sources``), a thin
   wrapper over ``biblium.merge.combine_databases``: records are matched by
   DOI, by normalised title, or by DOI with title fallback; duplicates are
@@ -215,6 +221,126 @@ def openalex_auth_error(status_code: int, has_key: bool) -> Optional[str]:
                 f"the key at {OPENALEX_KEY_URL}; the free plan also has a "
                 "daily usage limit.")
     return f"HTTP {status_code}: {OPENALEX_KEY_HINT}"
+
+
+# -----------------------------------------------------------------------------
+# Domain datasets (the catalogue of biblium.datasets)
+# -----------------------------------------------------------------------------
+
+DATASET_DIR_ENV = "ORANGEBIB_DATASET_DIR"
+
+
+def dataset_cache_dir() -> str:
+    """Folder for downloaded datasets (not created by this call).
+
+    Downloads go to the user's home folder rather than into the installed
+    Biblium package, which is often read-only and is replaced on upgrade.
+    """
+    return os.environ.get(DATASET_DIR_ENV) or os.path.join(
+        os.path.expanduser("~"), ".orange3-biblium", "datasets")
+
+
+def _dataset_module():
+    try:
+        from biblium import datasets  # noqa: PLC0415
+        return datasets if hasattr(datasets, "DATASETS") else None
+    except Exception:  # noqa: BLE001 - Biblium absent or older than 2.19.1
+        return None
+
+
+def dataset_file(name: str) -> Optional[str]:
+    """Path of a dataset that is already on this computer, or None."""
+    module = _dataset_module()
+    folders = [dataset_cache_dir()]
+    if module is not None:
+        folders.insert(0, module.DATA_DIR)
+    for folder in folders:
+        for ext in (".csv.gz", ".csv"):
+            path = os.path.join(folder, name + ext)
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def dataset_catalogue() -> List[Dict[str, Any]]:
+    """The catalogue as a list of dicts, in catalogue order.
+
+    Keys: ``name``, ``domain``, ``title``, ``description``, ``kind``
+    ("topic" or "journal"), ``n`` (records) and ``available`` (True when the
+    file is already on this computer). Empty when Biblium has no catalogue.
+    """
+    module = _dataset_module()
+    if module is None:
+        return []
+    return [{"name": s.name, "domain": s.domain, "title": s.title,
+             "description": s.description, "kind": s.kind, "n": s.n,
+             "available": dataset_file(s.name) is not None}
+            for s in module.DATASETS.values()]
+
+
+def dataset_domains() -> List[str]:
+    """Domains of the catalogue, in catalogue order."""
+    seen: List[str] = []
+    for entry in dataset_catalogue():
+        if entry["domain"] not in seen:
+            seen.append(entry["domain"])
+    return seen
+
+
+def download_dataset(name: str, api_key: Optional[str] = None,
+                     fetch_json=None) -> str:
+    """Download a catalogue dataset from OpenAlex into the cache; return its path.
+
+    The query, ordering and file layout are Biblium's own
+    (``biblium.datasets.fetch_dataset``); only the HTTP request is made here,
+    so that the OpenAlex API key is sent. ``fetch_json(url)`` can be supplied
+    for tests.
+    """
+    module = _dataset_module()
+    if module is None:
+        raise RuntimeError(
+            f"The dataset catalogue needs biblium>={MIN_BIBLIUM} "
+            f"(installed: {biblium_version() or 'none'}).")
+    if name not in module.DATASETS:
+        raise KeyError(f"Unknown dataset {name!r}")
+    key = openalex_key(api_key)
+    if fetch_json is None:
+        import requests  # noqa: PLC0415
+
+        headers = {"User-Agent": "orange3-biblium"}
+        headers.update(openalex_headers(key))
+
+        def fetch_json(url):
+            response = requests.get(url, headers=headers, timeout=60)
+            auth_error = openalex_auth_error(response.status_code, bool(key))
+            if auth_error:
+                raise RuntimeError(auth_error)
+            response.raise_for_status()
+            return response.json()
+
+    existing = dataset_file(name)
+    if existing:
+        return existing
+
+    received = [0]
+
+    def counting_fetch(url):
+        data = fetch_json(url)
+        received[0] += len((data or {}).get("results") or [])
+        return data
+
+    folder = dataset_cache_dir()
+    os.makedirs(folder, exist_ok=True)
+    path = module.fetch_dataset(name, out_dir=folder, fetch_json=counting_fetch,
+                                verbose=False)
+    if received[0] == 0:
+        # Do not keep an empty file: it would be taken for the dataset.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise RuntimeError(f"OpenAlex returned no records for {name!r}")
+    return path
 
 
 # -----------------------------------------------------------------------------

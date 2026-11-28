@@ -182,7 +182,7 @@ class OWReferenceDiversity(OWWidget):
 
     class Outputs:
         metrics = Output("Per-paper Metrics", Table, doc="Diversity metrics per paper")
-        annotated_data = Output("Data", Table, doc="Input data with diversity columns")
+        annotated_data = Output("Data", Table, default=True, doc="Input data with diversity columns")
         summary = Output("Summary", Table, doc="Aggregate diversity summary")
 
     use_openalex = settings.Setting(False)

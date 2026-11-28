@@ -22,7 +22,7 @@ Biblium library and installed automatically with this add-on.
 1. Install the exact archived version:
 
    ```bash
-   pip install Orange3-Biblium==0.4.0
+   pip install Orange3-Biblium==0.4.1
    ```
 
    or, inside Orange, *Options ▸ Add-ons ▸ Orange3-Biblium*.

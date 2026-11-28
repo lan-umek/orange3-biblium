@@ -358,7 +358,7 @@ class OWBiblioNetwork(OWWidget):
     category = "Biblium"
 
     class Inputs:
-        data = Input("Data", Table, doc="Bibliographic data")
+        data = Input("Data", Table, default=True, doc="Bibliographic data")
         edges = Input("Edge Data", Table,
                       doc="Edge table (From/To/Weight) from Citation/Co-occurrence Network")
 

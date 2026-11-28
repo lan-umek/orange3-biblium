@@ -100,7 +100,7 @@ class OWAIDescribe(OWWidget):
 
     class Outputs:
         description = Output("Description", Table, doc="The generated text")
-        data = Output("Data", Table, doc="Pass-through of the input data")
+        data = Output("Data", Table, default=True, doc="Pass-through of the input data")
 
     provider = settings.Setting("huggingface")
     model = settings.Setting("")

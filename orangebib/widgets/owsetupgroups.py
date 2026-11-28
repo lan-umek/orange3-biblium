@@ -144,11 +144,11 @@ class OWSetupGroups(OWWidget):
     category = "Biblium"
     
     class Inputs:
-        data = Input("Data", Table, doc="Bibliographic data")
+        data = Input("Data", Table, default=True, doc="Bibliographic data")
         concepts = Input("Concepts", Table, doc="Concept definitions (optional)")
     
     class Outputs:
-        data = Output("Data", Table, doc="Data with group columns")
+        data = Output("Data", Table, default=True, doc="Data with group columns")
         group_matrix = Output("Group Matrix", Table, doc="Document × Group binary matrix")
         group_summary = Output("Group Summary", Table, doc="Summary statistics per group")
     
@@ -413,6 +413,9 @@ class OWSetupGroups(OWWidget):
         self.cutpoints_edit.setPlaceholderText("e.g., 2000, 2010, 2020")
         self.cutpoints_edit.setText(self.cutpoints_str)
         self.cutpoints_edit.setEnabled(self.use_cutpoints)
+        # keep the setting in step with the field, so that the cutpoints
+        # are saved with the workflow
+        self.cutpoints_edit.textChanged.connect(self._store_cutpoints)
         self.cutpoints_edit.textChanged.connect(self._on_option_changed)
         form.addRow("Cutpoints:", self.cutpoints_edit)
         
@@ -869,6 +872,10 @@ class OWSetupGroups(OWWidget):
         if self.method_idx == 1:
             self._auto_create()
     
+    def _store_cutpoints(self, text):
+        """Remember the cutpoints typed by the user."""
+        self.cutpoints_str = text
+
     def _on_cutpoints_toggled(self, checked):
         """Handle cutpoints checkbox toggle."""
         self.use_cutpoints = checked

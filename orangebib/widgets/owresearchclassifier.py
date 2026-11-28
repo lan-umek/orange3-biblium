@@ -166,7 +166,7 @@ class OWResearchClassifier(OWWidget):
         data = Input("Data", Table, doc="Bibliographic data")
 
     class Outputs:
-        data = Output("Data", Table, doc="Input data + binary indicator columns")
+        data = Output("Data", Table, default=True, doc="Input data + binary indicator columns")
         categories = Output("Categories", Table, doc="Category frequencies")
         selected = Output("Selected Documents", Table)
 

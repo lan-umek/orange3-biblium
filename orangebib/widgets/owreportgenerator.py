@@ -338,7 +338,7 @@ class OWReportGenerator(OWWidget):
     class Outputs:
         report_files = Output("Report Files", Table,
                               doc="Generated report files (format, path)")
-        data = Output("Data", Table, doc="Pass-through of the input data")
+        data = Output("Data", Table, default=True, doc="Pass-through of the input data")
 
     # Settings
     output_dir = settings.Setting("")

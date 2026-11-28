@@ -171,7 +171,7 @@ class OWPAConcepts(OWWidget):
         data = Input("Data", Table, doc="Bibliographic data table")
     
     class Outputs:
-        data = Output("Data", Table, doc="Data with PA concept variables")
+        data = Output("Data", Table, default=True, doc="Data with PA concept variables")
         summary = Output("Summary", Table, doc="Summary of PA concept distribution")
         pa_documents = Output("PA Documents", Table, doc="Documents with PA concepts")
     
