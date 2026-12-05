@@ -497,6 +497,7 @@ class OWNetworkCooccurrence(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._columns = []
@@ -574,6 +575,9 @@ class OWNetworkCooccurrence(OWWidget):
 
         # Build button
         gui.button(self.controlArea, self, "Build Network", callback=self._do_commit)
+        from orangebib.plotexport import add_export_network_button
+        add_export_network_button(self.controlArea.layout(), self, self._export_network,
+                                  "cooccurrence_network")
         
         self.controlArea.layout().addStretch()
     
@@ -725,9 +729,24 @@ class OWNetworkCooccurrence(OWWidget):
             self.Error.build_failed(str(e))
             self._clear_outputs()
     
+    def _export_network(self, path):
+        last = getattr(self, "_last_network", None)
+        if not last:
+            return []
+        from orangebib import netexport
+        nodes, matrix, props = last
+        n = len(nodes)
+        edges = [(i, j, float(matrix[i, j])) for i in range(n) for j in range(i + 1, n)
+                 if matrix[i, j] > 0]
+        attrs = {k: list(v) for k, v in (props or {}).items()
+                 if k != "community" and len(v) == n}
+        groups = [int(g) for g in props["community"]] if props and "community" in props else None
+        return netexport.export_network(path, [str(x) for x in nodes], edges, attrs, groups)
+
     def _send_outputs(self, nodes, matrix, props):
         """Send network and data outputs with computed properties."""
         n = len(nodes)
+        self._last_network = (nodes, matrix, props)
         
         # Build node table with all properties
         # Continuous variables for metrics
@@ -768,7 +787,6 @@ class OWNetworkCooccurrence(OWWidget):
         metas = np.array(nodes).reshape(-1, 1)
         
         node_table = Table.from_numpy(domain, X, Y, metas)
-        self.Outputs.node_data.send(node_table)
         
         # Edge table
         edges = []
@@ -788,8 +806,21 @@ class OWNetworkCooccurrence(OWWidget):
                 X=edges_arr[:, 2:3].astype(float),
                 metas=edges_arr[:, :2]
             )
+            # Each table carries the other and the documents, so that one link
+            # to Plot Bibliometric Network (whichever Orange proposes) is
+            # enough to draw the network and to select its documents.
+            try:
+                documents = getattr(self, "_data", None)
+                edge_table.attributes = {"biblium_nodes": node_table,
+                                         "biblium_documents": documents}
+                node_table.attributes = {"biblium_edges": edge_table,
+                                         "biblium_documents": documents}
+            except Exception:  # noqa: BLE001
+                pass
+            self.Outputs.node_data.send(node_table)
             self.Outputs.edge_data.send(edge_table)
         else:
+            self.Outputs.node_data.send(node_table)
             self.Outputs.edge_data.send(None)
         
         # Network output

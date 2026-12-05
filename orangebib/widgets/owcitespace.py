@@ -50,11 +50,12 @@ _SEPS = ["||", "|", "; ", ";", ", "]
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -209,6 +210,9 @@ class OWCiteSpace(OWWidget):
     class Outputs:
         nodes = Output("Node Metrics", Table, doc="Per-node CiteSpace metrics")
         clusters = Output("Clusters", Table, doc="Labelled network clusters")
+        selected_nodes = Output("Selected Nodes", Table, doc="Metrics of the selected nodes")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="Documents that contain any of the selected nodes")
 
     column_name = settings.Setting("")
     top_n = settings.Setting(80)
@@ -228,6 +232,7 @@ class OWCiteSpace(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -248,11 +253,39 @@ class OWCiteSpace(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+        about = QLabel(
+            "<b>How to read it.</b> The items of the chosen column (keywords, authors, "
+            "…) form a co-occurrence network. Each point is one item:"
+            "<br>• <b>horizontal</b>: frequency, the number of documents with the item;"
+            "<br>• <b>vertical</b>: betweenness centrality, how often the item lies on the "
+            "shortest paths between other items. A high value marks a <i>pivotal</i> item "
+            "that connects otherwise separate parts of the field (orange points: the top 15%);"
+            "<br>• <b>size</b>: sigma = (betweenness + 1)<sup>1 + burstness</sup>, which is "
+            "large for items that are both pivotal and recent;"
+            "<br>• <b>burstness</b> here is an approximation: frequent items that first "
+            "appear late in the period score high."
+            "<br>Click a point to select it (Ctrl+click for several): its row goes to "
+            "<i>Selected Nodes</i> and the documents that contain it to <i>Selected Documents</i>.")
+        about.setWordWrap(True)
+        about.setStyleSheet("color: #444;")
+        self.controlArea.layout().addWidget(about)
+        clear_btn = QPushButton("Clear selection")
+        clear_btn.clicked.connect(self._clear_selection)
+        self.controlArea.layout().addWidget(clear_btn)
+        self._nodes_df = None
+        self._selected = set()
+        self.graph = pg.PlotWidget(background="w")
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, self.graph, "citespace_metrics")
         self.controlArea.layout().addStretch(1)
 
         self.summary_label = QLabel("No data"); self.summary_label.setWordWrap(True)
         self.mainArea.layout().addWidget(self.summary_label)
-        self.graph = pg.PlotWidget(background="w")
+        self._scatter = pg.ScatterPlotItem(hoverable=True)
+        self._scatter.sigClicked.connect(self._clicked)
+        self._tip = pg.TextItem(color="k", fill=pg.mkBrush(255, 255, 220, 235), anchor=(0, 1))
+        self._tip.setZValue(100); self._tip.hide()
+        self.graph.scene().sigMouseMoved.connect(self._hover)
         self.graph.getPlotItem().showGrid(x=False, y=False, alpha=0.2)
         self.graph.setLabel("bottom", "Frequency")
         self.graph.setLabel("left", "Betweenness centrality")
@@ -271,9 +304,17 @@ class OWCiteSpace(OWWidget):
         self.col_combo.blockSignals(True)
         self.col_combo.clear()
         if self._df is not None and not self._df.empty:
-            ent = [c for c in self._df.columns
-                   if any(k in str(c).lower() for k in ENTITY_PATTERNS)
-                   and str(c).lower() != "year"]
+            # only columns that list several entities per document (keywords,
+            # authors, countries ...); year and journal make no such network
+            try:
+                from orangebib.counting import network_entity_columns
+                ent = network_entity_columns(self._df)
+            except Exception:  # noqa: BLE001
+                ent = []
+            if not ent:
+                ent = [c for c in self._df.columns
+                       if any(k in str(c).lower() for k in ENTITY_PATTERNS)
+                       and str(c).lower() != "year"]
             self.col_combo.addItems(ent or list(self._df.columns))
             if self.column_name in ent:
                 self.col_combo.setCurrentText(self.column_name)
@@ -316,6 +357,10 @@ class OWCiteSpace(OWWidget):
             self.Outputs.nodes.send(None); self.Outputs.clusters.send(None)
             return
         nodes_df, clusters_df = res
+        self._nodes_df = nodes_df
+        self._selected = set()
+        self.Outputs.selected_nodes.send(None)
+        self.Outputs.selected_documents.send(None)
         top_piv = ", ".join(nodes_df.head(4)["Entity"].astype(str))
         self.summary_label.setText(
             f"<b>{len(nodes_df)}</b> nodes, <b>{len(clusters_df)}</b> clusters. "
@@ -326,7 +371,7 @@ class OWCiteSpace(OWWidget):
         self.Outputs.nodes.send(_df_to_table(nodes_df))
         self.Outputs.clusters.send(_df_to_table(clusters_df))
 
-    def _render(self, nodes_df):
+    def _render(self, nodes_df, keep_view=False):
         self.graph.clear()
         if nodes_df is None or nodes_df.empty:
             return
@@ -339,17 +384,75 @@ class OWCiteSpace(OWWidget):
         spots = []
         for i in range(len(x)):
             br = pg.mkBrush("#e67e22") if (y[i] >= thr and thr > 0) else pg.mkBrush("#4a90d9")
-            spots.append({"pos": (float(x[i]), float(y[i])), "size": sizes[i],
-                          "brush": br, "pen": pg.mkPen("w")})
-        scatter = pg.ScatterPlotItem()
-        scatter.addPoints(spots)
-        self.graph.addItem(scatter)
-        for i in range(min(8, len(nodes_df))):
+            sel = i in self._selected
+            spots.append({"pos": (float(x[i]), float(y[i])), "size": sizes[i], "data": i,
+                          "brush": br,
+                          "pen": pg.mkPen("k", width=2.2) if sel else pg.mkPen("w")})
+        self._scatter.setData(spots)
+        self.graph.addItem(self._scatter)
+        labelled = set(range(min(8, len(nodes_df)))) | self._selected
+        for i in labelled:
             t = pg.TextItem(str(nodes_df.iloc[i]["Entity"])[:20],
                             color=(40, 40, 40), anchor=(0.5, 1.3))
             t.setPos(float(x[i]), float(y[i]))
             self.graph.addItem(t)
-        self.graph.getViewBox().autoRange()
+        self.graph.addItem(self._tip)
+        if not keep_view:
+            self.graph.getViewBox().autoRange()
+
+    def _hover(self, p):
+        df = self._nodes_df
+        if df is None or df.empty:
+            return
+        vb = self.graph.getPlotItem().vb
+        if not self.graph.sceneBoundingRect().contains(p):
+            self._tip.hide(); return
+        mp = vb.mapSceneToView(p)
+        pts = self._scatter.pointsAt(mp)
+        if len(pts):
+            r = df.iloc[pts[0].data()]
+            self._tip.setText(
+                f"{r['Entity']}\nfrequency: {int(r['Frequency'])}\n"
+                f"betweenness: {r['Betweenness']}\nburstness: {r['Burstness']}\n"
+                f"sigma: {r['Sigma']}\ncluster: {r['Cluster']}\nfirst year: {r['First year']}")
+            self._tip.setPos(mp.x(), mp.y()); self._tip.show()
+        else:
+            self._tip.hide()
+
+    def _clicked(self, _scatter, pts, *_):
+        if not len(pts) or self._nodes_df is None:
+            return
+        from AnyQt.QtWidgets import QApplication
+        i = pts[0].data()
+        if bool(QApplication.keyboardModifiers() & Qt.ControlModifier):
+            self._selected ^= {i}
+        else:
+            self._selected = set() if self._selected == {i} else {i}
+        self._render(self._nodes_df, keep_view=True)
+        self._send_selected()
+
+    def _clear_selection(self):
+        self._selected = set()
+        if self._nodes_df is not None:
+            self._render(self._nodes_df, keep_view=True)
+        self._send_selected()
+
+    def _send_selected(self):
+        df = self._nodes_df
+        picked = sorted(self._selected)
+        if df is None or not picked:
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
+            return
+        self.Outputs.selected_nodes.send(_df_to_table(df.iloc[picked]))
+        from orangebib.counting import rows_with_entities
+        col = self.col_combo.currentText()
+        names = [str(df.iloc[i]["Entity"]) for i in picked]
+        rows = rows_with_entities(self._df[col], names) \
+            if self._df is not None and col in self._df.columns else []
+        ok = self._data is not None and rows and max(rows) < len(self._data)
+        self.Outputs.selected_documents.send(self._data[rows] if ok else None)
+        self.status_label.setText(f"{len(picked)} selected → {len(rows)} documents")
 
     def onDeleteWidget(self):
         if self._worker is not None and self._worker.isRunning():

@@ -71,6 +71,8 @@ categories, Title/Abstract) fields:
 - **Extra stopwords** — a quick comma-separated list for ad-hoc terms.
 - **Synonyms / thesaurus** — rules (`old = new`) that merge keyword variants
   into a single canonical form.
+- Every tab can be scrolled. Each stopword category shows its words (on hover, all of them with *Show*). Synonyms can be loaded from a file (text `old=new`, or a spreadsheet with two columns).
+- **Combine** — any number of files (*Add another source*), also several files of the same database, which are put together before the databases are compared.
 
 ## Domain datasets
 

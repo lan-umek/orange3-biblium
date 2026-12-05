@@ -32,5 +32,6 @@ distribution. Works best with OpenAlex yearly-citation data.
 - **Distribution: single colour / sort by size**, **Metrics: show median line** — display options.
 - **Max papers**, **Min age (years)** — sampling limits.
 - **Auto apply** — recompute on change.
+- Several papers can be selected in the table (also after sorting); they are sent on as rows of the input data.
 
 **Actions:** `Run Analysis`, `Export`, `Clear Selection`.

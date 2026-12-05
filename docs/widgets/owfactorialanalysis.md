@@ -29,5 +29,6 @@ producing a 2-D map of the field's conceptual structure.
 - **DR Method** + **Components** — dimensionality-reduction method and number of axes.
 - **Method** + **N Clusters** — clustering algorithm and cluster count.
 - **Plot Type**, **Show term labels** — display options.
+- Views of the document clusters: dendrogram, heat map and the most characteristic terms of each cluster.
 
 **Actions:** `Run Analysis`.

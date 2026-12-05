@@ -23,6 +23,7 @@ and the documents addressing each goal.
 - **Data** (`Table`) — input plus SDG variables.
 - **SDG Summary** (`Table`) — distribution across the 17 goals.
 - **SDG Documents** (`Table`) — documents with at least one SDG.
+- **Selected SDG Documents** (`Table`) — Documents of the goals selected in the 'By SDG' table.
 
 ## Controls
 - **Text Column** — the field matched (Title, Abstract, Keywords, or Title+Abstract+Keywords).
@@ -32,5 +33,6 @@ and the documents addressing each goal.
 - **Use numeric labels (0/1)** — emit binary columns.
 - **Colour by** — colour mode for the summary (SDG number/name/pillar/dimension).
 - **Auto apply** — re-tag on change.
+- The documents of the goals selected in the table *By SDG* go to *Selected SDG Documents*.
 
 **Actions:** `Identify SDGs`, `Browse`, `Reset to Default`, `Export Results`.

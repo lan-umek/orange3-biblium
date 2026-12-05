@@ -99,6 +99,7 @@ class OWDiachronicNetwork(OWWidget):
         no_data = Msg("No input data")
         no_entities = Msg("No entity column with data found")
         no_year = Msg("Year column not found")
+        bad_year = Msg("Column '{}' holds no usable publication years (first values: {})")
         no_networkx = Msg("networkx is required")
 
     class Information(OWWidget.Information):
@@ -106,6 +107,7 @@ class OWDiachronicNetwork(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._nodes: List[str] = []
@@ -148,6 +150,11 @@ class OWDiachronicNetwork(OWWidget):
         self.export_btn = QPushButton("⬇ Export animation (GIF)")
         self.export_btn.clicked.connect(self._export_animation)
         pbox.layout().addWidget(self.export_btn)
+        from orangebib.plotexport import add_export_network_button
+        add_export_network_button(pbox.layout(), self, self._export_period,
+                                  "diachronic_network", "Export this period…")
+        add_export_network_button(pbox.layout(), self, self._export_all_periods,
+                                  "diachronic_network", "Export all periods…")
         self.slider = QSlider(Qt.Horizontal)
         self.slider.valueChanged.connect(self._on_slider)
         pbox.layout().addWidget(self.slider)
@@ -162,6 +169,13 @@ class OWDiachronicNetwork(OWWidget):
     def _entity_columns(self):
         if self._df is None:
             return []
+        try:        # columns that list several items per document
+            from orangebib.counting import network_entity_columns
+            listed = network_entity_columns(self._df)
+            if listed:
+                return listed
+        except Exception:  # noqa: BLE001
+            pass
         out = []
         for c in self._df.columns:
             cl = str(c).lower()
@@ -212,12 +226,14 @@ class OWDiachronicNetwork(OWWidget):
             self.Error.no_year(); return
         col = self.column_name
         df = self._df.copy()
-        df["_y"] = pd.to_numeric(df[year_col], errors="coerce")
+        from orangebib.counting import to_years
+        df["_y"] = to_years(df[year_col]).values
         df = df.dropna(subset=["_y"])
         df["_y"] = df["_y"].astype(int)
         df = df[(df["_y"] > 1500) & (df["_y"] < 2100)]
         if df.empty:
-            self.Error.no_year(); return
+            sample = ", ".join(str(v) for v in self._df[year_col].head(3))
+            self.Error.bad_year(year_col, sample); return
 
         # full occurrences -> top-N nodes
         occ = defaultdict(int)
@@ -287,6 +303,30 @@ class OWDiachronicNetwork(OWWidget):
         self._frame = 0
         self.Information.built(len(top), nper)
         self._render()
+
+    def _export_one(self, path, frame):
+        from orangebib import netexport
+        return netexport.export_network(
+            path, [str(x) for x in self._nodes], list(self._period_edges[frame]),
+            None, list(getattr(self, "_communities", []) or []) or None,
+            dict(self._pos) if self._pos else None)
+
+    def _export_period(self, path):
+        if not self._nodes or not getattr(self, "_period_edges", None):
+            return []
+        return self._export_one(path, self._frame)
+
+    def _export_all_periods(self, path):
+        """One file per period; the period is added to the file name."""
+        if not self._nodes or not getattr(self, "_period_edges", None):
+            return []
+        import os, re
+        stem, ext = os.path.splitext(path)
+        written = []
+        for frame, label in enumerate(self._period_labels):
+            safe = re.sub(r"[^0-9A-Za-z_-]+", "-", str(label)).strip("-") or str(frame + 1)
+            written += self._export_one(f"{stem}_{safe}{ext}", frame)
+        return written
 
     def _render(self):
         if not self._nodes or not self._pos:

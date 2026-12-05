@@ -29,5 +29,6 @@ computes and plots the comparison.
 - **From / To** — restrict the year range.
 - **Threshold (pp)** — minimum percentage-point gap to flag a category.
 - For SDG comparisons, an option shows SDGs by number only or number + name; a warning appears if SDG columns are missing (run **SDG Identifier** first).
+- Comparison by field and by domain, besides the SDG comparison.
 
 **Actions:** `Compare`, `Browse…`.

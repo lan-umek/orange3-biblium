@@ -439,12 +439,17 @@ class OWDisruptionIndex(OWWidget):
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
         no_biblium = Msg("Biblium library required - install with: pip install biblium")
-        no_refs = Msg("References column not found - required for disruption computation")
+        no_refs = Msg("References column not found. The widget needs, for every document, "
+                      "its identifier and the list of works it cites: OpenAlex data, or any "
+                      "data passed through OpenAlex Enrichment (oa_openalex_id and "
+                      "oa_referenced_works), or Scopus/WoS with a References column.")
         no_id = Msg("Document ID column not found")
         compute_error = Msg("Analysis error: {}")
     
     class Warning(OWWidget.Warning):
-        few_internal = Msg("Few internal citations detected. CD Index works best when papers cite each other.")
+        few_internal = Msg("Few citations among the documents of this collection. The index is "
+                           "computed only from citations inside the collection, so it works "
+                           "when the documents cite each other (a larger, topically closed set).")
         no_valid = Msg("No valid disruption values computed")
     
     class Information(OWWidget.Information):
@@ -452,6 +457,7 @@ class OWDisruptionIndex(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -652,11 +658,41 @@ class OWDisruptionIndex(OWWidget):
     def _on_type_changed(self, button):
         """Handle analysis type change."""
         self.analysis_type = self.type_buttons.id(button)
+        self._reaggregate(switch_tab=True)
+
+    ENTITY_NAMES = ["documents", "sources", "authors", "countries", "affiliations", "years"]
+
+    def _reaggregate(self, switch_tab=False):
+        """Show the chosen kind of entity without computing the index again."""
+        if getattr(self, "_disruption_df", None) is None or not getattr(self, "_agg_args", None):
+            return
+        id_col, sep = self._agg_args
+        self._aggregated_df = None
+        if self.analysis_type > 0:
+            self._aggregated_df = self._compute_aggregation(self.analysis_type, id_col, sep)
+        kind = self.ENTITY_NAMES[min(self.analysis_type, 5)]
+        if self.analysis_type > 0 and (self._aggregated_df is None or self._aggregated_df.empty):
+            self.status_label.setText(
+                f"No result by {kind}: the column was not found, or no entity has at least "
+                f"{self.min_documents} documents (see 'Min documents'). Documents are shown.")
+        else:
+            self.status_label.setText(f"Showing the disruption index by {kind}.")
+        self._selected_indices = []
+        self._update_results_display()
+        self._update_plots()
+        try:
+            self._send_outputs_from_results(id_col)
+        except Exception:  # noqa: BLE001
+            logger.exception("sending the outputs failed")
+        if switch_tab and HAS_PYQTGRAPH and self.analysis_type > 0 \
+                and self._aggregated_df is not None:
+            self.plot_stack.setCurrentIndex(1)      # the ranking is what differs by entity
     
     def _on_params_changed(self):
         """Handle parameter change."""
         self.min_documents = self.min_spin.value()
         self.top_n = self.top_spin.value()
+        self._reaggregate()
     
     def _on_plot_changed(self, idx: int):
         """Handle plot type change."""
@@ -673,7 +709,10 @@ class OWDisruptionIndex(OWWidget):
         cols = set(df.columns)
         
         # OpenAlex - check for OpenAlex-specific columns
-        if 'referenced_works' in cols or 'ids.openalex' in cols:
+        if ('referenced_works' in cols or 'ids.openalex' in cols
+                or 'oa_referenced_works' in cols):
+            # also Scopus/WoS data enriched with OpenAlex Enrichment, which
+            # adds oa_openalex_id and oa_referenced_works
             return 'oa'
         
         # Check if IDs look like OpenAlex URLs
@@ -749,7 +788,7 @@ class OWDisruptionIndex(OWWidget):
                 continue
             
             refs = set()
-            for ref in str(refs_str).split(sep):
+            for ref in re.split(r"[|;]", str(refs_str)):
                 ref_norm = self._normalize_openalex_id(ref.strip())
                 if ref_norm and ref_norm in all_papers:
                     refs.add(ref_norm)
@@ -873,14 +912,15 @@ class OWDisruptionIndex(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _clear_results(self):
@@ -919,12 +959,14 @@ class OWDisruptionIndex(OWWidget):
             # Determine columns based on database type
             if self._db_type == 'oa':
                 # OpenAlex - specific column names and separator
-                id_col = self._find_column(self._df, [
-                    'unique-id', 'id', 'ids.openalex', 'work_id'
-                ])
-                refs_col = self._find_column(self._df, [
-                    'referenced_works', 'References'
-                ])
+                enriched = ('oa_referenced_works' in self._df.columns
+                            and 'referenced_works' not in self._df.columns)
+                id_col = self._find_column(self._df, (
+                    ['oa_openalex_id', 'OpenAlex ID'] if enriched else [])
+                    + ['unique-id', 'id', 'ids.openalex', 'work_id', 'oa_openalex_id'])
+                refs_col = self._find_column(self._df, (
+                    ['oa_referenced_works'] if enriched else [])
+                    + ['referenced_works', 'oa_referenced_works', 'References'])
                 sep = '|'
             else:
                 # Scopus/WoS/other
@@ -981,6 +1023,7 @@ class OWDisruptionIndex(OWWidget):
             
             # Step 2: Aggregate if needed
             self._aggregated_df = None
+            self._agg_args = (id_col, sep)
             analysis_type = self.analysis_type
             
             if analysis_type > 0:
@@ -1025,16 +1068,18 @@ class OWDisruptionIndex(OWWidget):
                 ])
             elif analysis_type == 3:  # Countries
                 entity_col = self._find_column(df, [
-                    'Countries', 'Country', 'CU', 'authorships.countries'
+                    'Countries of Authors', 'Countries', 'Country', 'CU',
+                    'authorships.countries', 'oa_institution_countries'
                 ])
             elif analysis_type == 4:  # Affiliations
                 entity_col = self._find_column(df, [
                     'Affiliations', 'Affiliation', 'C1', 
-                    'authorships.institutions.display_name'
+                    'authorships.institutions.display_name', 'oa_institutions'
                 ])
             elif analysis_type == 5:  # Years
                 entity_col = self._find_column(df, [
-                    'Year', 'PY', 'Publication Year', 'publication_year'
+                    'Year', 'PY', 'Publication Year', 'publication_year',
+                    'oa_publication_year'
                 ])
             else:
                 return None
@@ -1046,7 +1091,17 @@ class OWDisruptionIndex(OWWidget):
             if analysis_type in [1, 5]:  # Sources and Years are single-value
                 entity_sep = "|||"
             else:
-                entity_sep = sep
+                # the separator this column actually uses (data enriched from
+                # Scopus or WoS keep '; ' although the references use '|')
+                sample = df[entity_col].dropna().astype(str).head(500)
+                pipes = int(sample.str.count(r"\|").sum())
+                semis = int(sample.str.count(";").sum())
+                if pipes > semis:
+                    entity_sep = "|"
+                elif semis:
+                    entity_sep = "; " if sample.str.contains("; ", regex=False).any() else ";"
+                else:
+                    entity_sep = sep
             
             return aggregate_disruption_by_entity(
                 self._disruption_df, df, entity_col, id_col,
@@ -1106,9 +1161,20 @@ class OWDisruptionIndex(OWWidget):
         if not HAS_PYQTGRAPH or not self.show_visualization:
             return
         
-        # Distribution plot - pass full DataFrame for selection support
-        if self._disruption_df is not None:
+        # Distribution: of the documents, or of the entities' mean index
+        agg = self._aggregated_df if self.analysis_type > 0 else None
+        agg_metric = None
+        if agg is not None and not agg.empty:
+            agg_metric = next((c for c in agg.columns
+                               if 'cd_index' in str(c).lower() and 'mean' in str(c).lower()),
+                              next((c for c in agg.columns if 'cd_index' in str(c).lower()), None))
+        if agg_metric is not None:
+            self.dist_plot.plot_distribution(agg, agg_metric, self.show_statistics)
+            self.dist_plot.setTitle(
+                f"Mean CD index of {len(agg)} {self.ENTITY_NAMES[min(self.analysis_type, 5)]}")
+        elif self._disruption_df is not None:
             self.dist_plot.plot_distribution(self._disruption_df, "cd_index", self.show_statistics)
+            self.dist_plot.setTitle("CD index of the documents")
         
         # Ranking plot
         if self.analysis_type == 0 and self._disruption_df is not None:
@@ -1156,8 +1222,14 @@ class OWDisruptionIndex(OWWidget):
             return
         
         try:
-            # Get selected rows from disruption_df
-            selected_df = self._disruption_df.iloc[self._selected_indices].copy()
+            # the selection refers to what the plots show: entities or documents
+            shown = (self._aggregated_df if self.analysis_type > 0
+                     and self._aggregated_df is not None else self._disruption_df)
+            if self.analysis_type > 0 and self._aggregated_df is not None:
+                selected_df = shown.loc[[i for i in self._selected_indices
+                                         if i in shown.index]].copy()
+            else:
+                selected_df = shown.iloc[self._selected_indices].copy()
             selected_table = self._df_to_table(selected_df)
             self.Outputs.selected.send(selected_table)
         except Exception as e:

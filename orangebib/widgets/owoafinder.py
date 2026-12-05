@@ -94,10 +94,19 @@ class OAWorker(QThread):
             session.headers.update({"User-Agent": "Biblium-Orange-OAFinder"})
             rows = []
             dois = []
+            # first author and year of every DOI, for the names of saved PDFs
+            author_col = next((c for c in ("Authors", "Author full names", "AU")
+                               if c in self._df.columns), None)
+            year_col = next((c for c in ("Year", "Publication Year", "PY", "oa_publication_year")
+                             if c in self._df.columns), None)
+            extra = {}
             for _, r in self._df.iterrows():
                 nd = _norm_doi(str(r.get(self._doi, "")))
                 if nd:
                     dois.append((nd, str(r.get(self._title, "")) if self._title else ""))
+                    extra.setdefault(nd, (
+                        bibsources.first_author_surname(r.get(author_col)) if author_col else "",
+                        r.get(year_col) if year_col else ""))
             dois = list(dict.fromkeys(dois))
             n = len(dois)
             batch = 50
@@ -109,7 +118,8 @@ class OAWorker(QThread):
                 chunk = dois[i:i + batch]
                 filt = "doi:" + "|".join(d for d, _ in chunk)
                 params = {"filter": filt, "per-page": 200,
-                          "select": "doi,title,open_access,best_oa_location"}
+                          "select": "doi,title,open_access,best_oa_location,"
+                                    "primary_location,locations"}
                 if self._email:
                     params["mailto"] = self._email
                 try:
@@ -135,10 +145,15 @@ class OAWorker(QThread):
                     loc = (w or {}).get("best_oa_location") or {}
                     rows.append({
                         "Title": (title or (w or {}).get("title") or "")[:120],
+                        "First author": extra.get(d, ("", ""))[0],
+                        "Year": extra.get(d, ("", ""))[1],
                         "DOI": d,
                         "Is OA": "yes" if oa.get("is_oa") else "no",
                         "OA status": oa.get("oa_status") or "",
                         "PDF URL": loc.get("pdf_url") or "",
+                        "Other PDF URLs": " | ".join(
+                            u for u in bibsources.pdf_urls_of_work(w or {})
+                            if u != (loc.get("pdf_url") or "")),
                         "Landing URL": loc.get("landing_page_url") or "",
                     })
                 done += len(chunk)
@@ -148,6 +163,31 @@ class OAWorker(QThread):
         except Exception as exc:  # noqa: BLE001
             logger.exception("OA finder failed")
             self.finished.emit(None, f"{type(exc).__name__}: {exc}")
+
+
+class PDFWorker(QThread):
+    """Downloads the open-access PDFs of the given rows into a folder."""
+    progress = pyqtSignal(int, str)
+    finished = pyqtSignal(object)
+
+    def __init__(self, items, folder):
+        super().__init__()
+        self._items = items; self._folder = folder
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            out = bibsources.download_pdfs(
+                self._items, self._folder,
+                progress=lambda i, n: self.progress.emit(int(i * 100 / max(n, 1)), f"{i}/{n} PDFs"),
+                stop=lambda: self._stop)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("PDF download failed")
+            out = [{"file": "", "status": f"{type(exc).__name__}: {exc}"}]
+        self.finished.emit(out)
 
 
 class OWOAFinder(OWWidget):
@@ -170,6 +210,7 @@ class OWOAFinder(OWWidget):
     doi_col = settings.Setting("")
     title_col = settings.Setting("")
     email = settings.Setting("")
+    pdf_folder = settings.Setting("")
 
     want_main_area = True
     resizing_enabled = True
@@ -185,6 +226,7 @@ class OWOAFinder(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -199,6 +241,9 @@ class OWOAFinder(OWWidget):
         grid.addWidget(QLabel("Email (optional):"), 1, 0)
         self.email_edit = QLineEdit(self.email)
         self.email_edit.setPlaceholderText("you@university.edu")
+        self.email_edit.setToolTip(
+            "Optional. With an e-mail address, the download also asks Unpaywall for further "
+            "free copies when the links from OpenAlex do not lead to a PDF.")
         self.email_edit.textChanged.connect(lambda t: setattr(self, "email", t))
         grid.addWidget(self.email_edit, 1, 1)
 
@@ -222,6 +267,17 @@ class OWOAFinder(OWWidget):
         self.cancel_btn = QPushButton("Cancel"); self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
         self.controlArea.layout().addWidget(self.cancel_btn)
+
+        dbox = gui.widgetBox(self.controlArea, "Download")
+        self.download_btn = QPushButton("Download PDFs…")
+        self.download_btn.setEnabled(False)
+        self.download_btn.setToolTip(
+            "Saves the freely available PDFs into a folder of your choice, named\n"
+            "FirstAuthor_Year_Title.pdf. With rows selected in the table only those are\n"
+            "downloaded, otherwise all that have a PDF link. Only the open-access copies\n"
+            "that OpenAlex lists are used.")
+        self.download_btn.clicked.connect(self._download)
+        dbox.layout().addWidget(self.download_btn)
         self.progress_bar = QProgressBar(); self.progress_bar.setVisible(False)
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
@@ -230,6 +286,8 @@ class OWOAFinder(OWWidget):
 
         b = gui.widgetBox(self.mainArea, "Open-access links (double-click to open)")
         self.table = QTableWidget()
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.cellDoubleClicked.connect(self._open_row)
         b.layout().addWidget(self.table)
 
@@ -302,6 +360,67 @@ class OWOAFinder(OWWidget):
         free = int((out["Is OA"] == "yes").sum())
         self.status_label.setText(f"Done — {free}/{len(out)} free")
         self.Information.done(free, len(out))
+        self.download_btn.setEnabled(bool((out["PDF URL"] != "").any()))
+        self.Outputs.results.send(_df_to_table(out))
+
+    def _download(self):
+        """Save the PDFs of the selected rows (or of all rows) into a folder."""
+        if self._result is None or self._result.empty:
+            return
+        from AnyQt.QtWidgets import QFileDialog
+        picked = sorted({i.row() for i in self.table.selectedItems()})
+        rows = picked if picked else list(range(len(self._result)))
+        email = ""
+        for name in ("email", "mailto", "unpaywall_email"):
+            email = email or str(getattr(self, name, "") or "").strip()
+        has_other = "Other PDF URLs" in self._result.columns
+
+        def _has_link(r):
+            row = self._result.iloc[r]
+            return bool(row["PDF URL"] or (has_other and row["Other PDF URLs"])
+                        or ("@" in email and row.get("DOI")))
+        rows = [r for r in rows if r < len(self._result) and _has_link(r)]
+        if not rows:
+            self.status_label.setText("None of the chosen papers has a PDF link")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Folder for the PDFs", self.pdf_folder or "")
+        if not folder:
+            return
+        self.pdf_folder = folder
+        items = [{"url": self._result.iloc[r]["PDF URL"],
+                  "urls": [u.strip() for u in str(
+                      self._result.iloc[r]["Other PDF URLs"] if has_other else "").split("|")
+                      if u.strip()],
+                  "doi": self._result.iloc[r].get("DOI", ""), "email": email,
+                  "author": self._result.iloc[r].get("First author", ""),
+                  "year": self._result.iloc[r].get("Year", ""),
+                  "title": self._result.iloc[r]["Title"]} for r in rows]
+        self._pdf_rows = rows
+        self.download_btn.setEnabled(False); self.run_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.progress_bar.setVisible(True); self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self._worker = PDFWorker(items, folder)
+        self._worker.progress.connect(self._on_progress, Qt.QueuedConnection)
+        self._worker.finished.connect(self._on_downloaded, Qt.QueuedConnection)
+        self._worker.start()
+
+    def _on_downloaded(self, results):
+        self.download_btn.setEnabled(True); self.run_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False); self.progress_bar.setVisible(False)
+        out = self._result.copy()
+        for col in ("PDF file", "Download"):
+            if col not in out.columns:
+                out[col] = ""
+        for row, res in zip(self._pdf_rows, results):
+            out.iloc[row, out.columns.get_loc("PDF file")] = res.get("file", "")
+            out.iloc[row, out.columns.get_loc("Download")] = res.get("status", "")
+        self._result = out
+        self._fill_table(out)
+        saved = sum(1 for r in results if r.get("status") in ("saved", "already there"))
+        self.status_label.setText(
+            f"{saved} of {len(self._pdf_rows)} PDFs are in {self.pdf_folder}. "
+            "For the others the reason is in the column 'Download'.")
         self.Outputs.results.send(_df_to_table(out))
 
     def _fill_table(self, df):

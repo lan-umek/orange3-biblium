@@ -299,6 +299,20 @@ def perform_clustering(coords: np.ndarray, method: str = "kmeans",
         return np.zeros(len(coords), dtype=int)
 
 
+def document_clusters(matrix: np.ndarray, term_labels: np.ndarray) -> np.ndarray:
+    """Cluster of every document: the term cluster whose terms have the
+    largest total weight in the document; -1 for a document with none of the
+    terms. ``matrix`` is documents x terms, ``term_labels`` one per term."""
+    matrix = np.asarray(matrix, dtype=float)
+    term_labels = np.asarray(term_labels)
+    clusters = np.unique(term_labels)
+    scores = np.column_stack([matrix[:, term_labels == c].sum(axis=1) for c in clusters])
+    out = clusters[np.argmax(scores, axis=1)]
+    out = out.astype(int)
+    out[scores.sum(axis=1) <= 0] = -1
+    return out
+
+
 # =============================================================================
 # PLOT WIDGETS
 # =============================================================================
@@ -555,26 +569,40 @@ class ClusterHeatmapWidget(QWidget):
         if len(matrix) == 0:
             return
         
-        # Aggregate by cluster
+        # ``labels`` holds the cluster of every term. Each document is put
+        # with the cluster whose terms weigh most in it; a row then shows how
+        # strongly the documents of one cluster use each term. Terms are
+        # ordered by cluster, so a block structure shows along the diagonal.
+        matrix = np.asarray(matrix, dtype=float)
+        labels = np.asarray(labels)
         unique_labels = np.unique(labels)
         n_clusters = len(unique_labels)
-        n_terms = min(len(terms), 50)  # Limit terms
+        doc_labels = document_clusters(matrix, labels)
+        totals = matrix.sum(axis=0)
+        order = []
+        for cluster_id in unique_labels:
+            members = np.where(labels == cluster_id)[0]
+            order.extend(members[np.argsort(-totals[members])][:max(1, 50 // n_clusters)])
+        order = np.array(order, dtype=int)
+        n_terms = len(order)
         
-        # Calculate mean term frequency per cluster
         cluster_term_means = np.zeros((n_clusters, n_terms))
-        
+        counts = []
         for i, cluster_id in enumerate(unique_labels):
-            mask = labels == cluster_id
+            mask = doc_labels == cluster_id
+            counts.append(int(mask.sum()))
             if mask.any():
-                cluster_term_means[i] = matrix[mask, :n_terms].mean(axis=0)
+                cluster_term_means[i] = matrix[mask][:, order].mean(axis=0)
         
         # Setup table
         self.table.setRowCount(n_clusters)
         self.table.setColumnCount(n_terms)
         
         # Headers
-        self.table.setHorizontalHeaderLabels([t[:15] for t in terms[:n_terms]])
-        self.table.setVerticalHeaderLabels([f"Cluster {i+1}" for i in range(n_clusters)])
+        self.table.setHorizontalHeaderLabels(
+            [f"{terms[t][:15]} ({list(unique_labels).index(labels[t]) + 1})" for t in order])
+        self.table.setVerticalHeaderLabels(
+            [f"Cluster {i+1} ({counts[i]} docs)" for i in range(n_clusters)])
         
         # Fill with colored cells
         max_val = cluster_term_means.max() if cluster_term_means.max() > 0 else 1
@@ -617,8 +645,12 @@ class TermsClusterWidget(QWidget):
         if len(matrix) == 0:
             return
         
+        # ``labels`` holds the cluster of every term (one per column of the
+        # matrix). The terms of a cluster are listed by their total weight.
+        labels = np.asarray(labels)
         unique_labels = np.unique(labels)
         n_clusters = len(unique_labels)
+        totals = np.asarray(matrix).sum(axis=0)
         
         # Setup table
         self.table.setRowCount(top_n)
@@ -626,28 +658,15 @@ class TermsClusterWidget(QWidget):
         
         headers = []
         for i in range(n_clusters):
-            headers.extend([f"Cluster {i+1}", "Score"])
+            headers.extend([f"Cluster {i+1}", "Weight"])
         self.table.setHorizontalHeaderLabels(headers)
         
-        # For each cluster, find top terms
         for i, cluster_id in enumerate(unique_labels):
-            mask = labels == cluster_id
-            if not mask.any():
-                continue
-            
-            # Mean term frequency in this cluster
-            cluster_means = matrix[mask].mean(axis=0)
-            
-            # Sort by frequency
-            sorted_indices = np.argsort(-cluster_means)[:top_n]
-            
-            for j, term_idx in enumerate(sorted_indices):
-                if term_idx < len(terms):
-                    term = terms[term_idx]
-                    score = cluster_means[term_idx]
-                    
-                    self.table.setItem(j, i*2, QTableWidgetItem(term))
-                    self.table.setItem(j, i*2+1, QTableWidgetItem(f"{score:.2f}"))
+            members = np.where(labels == cluster_id)[0]
+            members = members[np.argsort(-totals[members])][:top_n]
+            for j, term_idx in enumerate(members):
+                self.table.setItem(j, i*2, QTableWidgetItem(terms[term_idx]))
+                self.table.setItem(j, i*2+1, QTableWidgetItem(f"{totals[term_idx]:.2f}"))
         
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
 
@@ -702,6 +721,7 @@ class OWFactorialAnalysis(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -799,9 +819,15 @@ class OWFactorialAnalysis(OWWidget):
         self.tabs = QTabWidget()
         self.mainArea.layout().addWidget(self.tabs)
         
-        # Plot tab
+        # Plot tab: word map, dendrogram and heatmap share it
+        from AnyQt.QtWidgets import QStackedWidget
+        self.plot_stack = QStackedWidget()
         self.wordmap_plot = WordMapPlot(master=self)
-        self.tabs.addTab(self.wordmap_plot, "📊 Plot")
+        self.dendrogram_plot = DendrogramWidget()
+        self.heatmap_plot = ClusterHeatmapWidget()
+        for w in (self.wordmap_plot, self.dendrogram_plot, self.heatmap_plot):
+            self.plot_stack.addWidget(w)
+        self.tabs.addTab(self.plot_stack, "📊 Plot")
         
         # Clusters tab
         self.terms_cluster = TermsClusterWidget()
@@ -826,20 +852,28 @@ class OWFactorialAnalysis(OWWidget):
         
         plot_type = PLOT_TYPES[self.plot_type_index][1]
         
+        # the list of terms per cluster is kept up to date whatever is plotted
+        self.terms_cluster.show_terms_by_cluster(
+            self._matrix, self._terms, self._labels)
+
         if plot_type == "wordmap":
+            self.plot_stack.setCurrentWidget(self.wordmap_plot)
             self.wordmap_plot.plot_wordmap(
                 self._term_coords, self._terms, self._labels,
                 self._var_explained, self.show_labels
             )
+            self.tabs.setCurrentIndex(0)
         elif plot_type == "dendrogram":
-            # Create dendrogram widget if needed
-            pass
+            self.plot_stack.setCurrentWidget(self.dendrogram_plot)
+            self.dendrogram_plot.plot_dendrogram(
+                self._term_coords, list(self._terms), self.n_clusters)
+            self.tabs.setCurrentIndex(0)
         elif plot_type == "heatmap":
-            pass
+            self.plot_stack.setCurrentWidget(self.heatmap_plot)
+            self.heatmap_plot.plot_heatmap(self._matrix, self._terms, self._labels)
+            self.tabs.setCurrentIndex(0)
         elif plot_type == "terms_cluster":
-            self.terms_cluster.show_terms_by_cluster(
-                self._matrix, self._terms, self._labels
-            )
+            self.tabs.setCurrentIndex(1)
     
     def term_selection_changed(self):
         """Handle term selection in plot."""
@@ -868,13 +902,14 @@ class OWFactorialAnalysis(OWWidget):
         self._suggest_column()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _suggest_column(self):
@@ -1004,13 +1039,13 @@ class OWFactorialAnalysis(OWWidget):
         emb_domain = Domain(
             [ContinuousVariable(f"Dim_{i+1}") for i in range(n_dims)],
             metas=[StringVariable("Term"), DiscreteVariable("Cluster", 
-                   values=[str(i+1) for i in range(self.n_clusters)])]
+                   values=[str(i+1) for i in range(int(self._labels.max()) + 1)])]
         )
         
-        metas = np.column_stack([
-            np.array(self._terms, dtype=object),
-            self._labels.astype(str)
-        ])
+        # a discrete column holds the index of the value, not its text
+        metas = np.empty((len(self._terms), 2), dtype=object)
+        metas[:, 0] = list(self._terms)
+        metas[:, 1] = self._labels.astype(float)
         
         emb_table = Table.from_numpy(
             emb_domain,

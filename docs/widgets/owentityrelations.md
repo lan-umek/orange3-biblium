@@ -32,5 +32,7 @@ outputs the underlying documents.
 - **Over-represented (+) / Under-represented (−)** — highlight residual direction.
 - **Min |residual|** — residual magnitude threshold.
 - **Min edge weight** — for the co-occurrence view.
+- **Biplot labels** / **size** — how many row and column entities are labelled in the CA biplot (*all*, or the most frequent N; selected ones always) and the size of the labels.
+- Click a point, a cell or a bar to select an entity (Ctrl+click for several); the documents that contain it go to *Selected Documents*.
 
 **Actions:** `Compute Relationships`, `Export Results`, `Load`.

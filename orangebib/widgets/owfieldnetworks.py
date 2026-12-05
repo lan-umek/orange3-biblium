@@ -137,6 +137,9 @@ class OWFieldNetworks(OWWidget):
         node_data = Output("Node Data", Table, doc="Nodes: community, degree, bridging")
         edges = Output("Edge Data", Table, doc="Edges (Source/Target/Weight)")
         bridging = Output("Bridging Nodes", Table, doc="Top bridging nodes")
+        selected_nodes = Output("Selected Nodes", Table, doc="Nodes selected in the network")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="Documents that contain any of the selected nodes")
 
     column = settings.Setting("")
     min_count = settings.Setting(2)
@@ -147,6 +150,14 @@ class OWFieldNetworks(OWWidget):
     top_heatmap = settings.Setting(20)
     top_bridging = settings.Setting(20)
     autorun = settings.Setting(True)
+    # options of the network view
+    net_partition = settings.Setting("Louvain")
+    net_show_labels = settings.Setting(True)
+    net_label_top = settings.Setting(30)
+    net_color_by = settings.Setting("Groups")
+    net_font = settings.Setting(8)
+    net_hide_isolated = settings.Setting(False)
+    net_largest_only = settings.Setting(False)
 
     want_main_area = True
     resizing_enabled = True
@@ -161,6 +172,7 @@ class OWFieldNetworks(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._df = None
         if not HAS_NET:
             self.Error.no_net()
@@ -208,9 +220,21 @@ class OWFieldNetworks(OWWidget):
         gui.button(self.controlArea, self, "Run", callback=self._run)
         self.status = QLabel(""); self.status.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status)
-        self.controlArea.layout().addStretch(1)
 
         self.tabs = QTabWidget()
+        # the network itself, with groups, labels, selection and export
+        from AnyQt.QtWidgets import QWidget, QVBoxLayout
+        from orangebib.netpanel import NetworkPanel
+        net_page = QWidget()
+        net_layout = QVBoxLayout(net_page)
+        net_layout.setContentsMargins(0, 0, 0, 0)
+        self._data = None
+        self._node_frame = None
+        self.panel = NetworkPanel(self, self.controlArea.layout(), net_layout,
+                                  on_selection=self._on_selection, default_name="field_network")
+        self.tabs.addTab(net_page, "Network")
+        self.controlArea.layout().addStretch(1)
+
         self._hb = AxisItem(orientation="bottom")
         self._hl = AxisItem(orientation="left")
         self.heat = pg.PlotWidget(background="w",
@@ -228,6 +252,7 @@ class OWFieldNetworks(OWWidget):
     # ------------------------------------------------------------- input
     @Inputs.data
     def set_data(self, data):
+        self._data = data
         self._df = _table_to_df(data) if data is not None else None
         self._fill_columns()
         self._maybe_run()
@@ -310,6 +335,26 @@ class OWFieldNetworks(OWWidget):
         self.Outputs.node_data.send(nd)
         self.Outputs.edges.send(ed)
         self.Outputs.bridging.send(br)
+        if nd is None:
+            self._node_frame = None
+            self.panel.clear()
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
+
+    def _on_selection(self, picked):
+        """Selected nodes, and the documents in which any of them occurs."""
+        frame = self._node_frame
+        if frame is None or not picked:
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
+            return
+        self.Outputs.selected_nodes.send(_df_to_table(frame.iloc[picked]))
+        from orangebib.counting import rows_with_entities
+        names = [str(frame["Node"].iloc[i]) for i in picked]
+        rows = rows_with_entities(self._df[self.column], names) \
+            if self._df is not None and self.column in self._df.columns else []
+        ok = self._data is not None and rows and max(rows) < len(self._data)
+        self.Outputs.selected_documents.send(self._data[rows] if ok else None)
 
     def _send_outputs(self, G, part, brdf_all, brdf_top):
         deg = dict(G.degree())
@@ -333,6 +378,23 @@ class OWFieldNetworks(OWWidget):
         edge_df = pd.DataFrame(edges) if edges else None
         self._send(_df_to_table(node_df), _df_to_table(edge_df),
                    _df_to_table(brdf_top))
+        # the same network in the Network tab
+        self._node_frame = node_df
+        names = list(node_df["Node"])
+        index = {n: i for i, n in enumerate(names)}
+        net_edges = [(index[str(u)], index[str(v)], float(d.get("weight", 1.0)))
+                     for u, v, d in G.edges(data=True)]
+        strength = [0.0] * len(names)
+        for i, j, w in net_edges:
+            strength[i] += w; strength[j] += w
+        tips = [f"{r['Node']}\ndegree {int(r['Degree'])}, bridging {r['Bridging']:.3f}"
+                for _, r in node_df.iterrows()]
+        self.panel.set_network(
+            names, strength, net_edges,
+            attrs={"Degree": [float(v) for v in node_df["Degree"]],
+                   "Betweenness": list(node_df["Betweenness"]),
+                   "Bridging": list(node_df["Bridging"])},
+            tips=tips, size_name="link strength")
 
     # ------------------------------------------------------------- plots
     def _draw_heatmap(self, norm):

@@ -28,5 +28,8 @@ topic or venue is growing, plateauing or declining.
 - **Aggregation** — period granularity (e.g. yearly).
 - **Trendline** — model fitted to the series (linear / polynomial / exponential).
 - **Forecast years** — number of future years to project from the fit.
+- Tab **Plot** — bars, line or area of any computed series, with the trendline.
+- Tab **Growth indicators** — compound annual growth rate, doubling time, Mann–Kendall trend test with Sen's slope, peak year, share of the last five years and median year, for documents and citations.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** `Analyze Trends`.

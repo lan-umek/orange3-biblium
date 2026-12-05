@@ -186,11 +186,17 @@ class OWBiblioScatter(OWWidget):
     class Inputs:
         statistics = Input("Statistics", Table,
                            doc="Entity statistics (from Bibliometric Statistics)")
+        documents = Input("Documents", Table,
+                          doc="Optional: the documents the statistics were computed from; "
+                              "needed for the output 'Selected Documents'")
 
     class Outputs:
         selected = Output("Selected", Table, doc="Selected entities")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="Documents of the selected entities (needs the "
+                                        "input 'Documents')")
 
-    mode = settings.Setting(0)
+    mode = settings.Setting(1)          # scatter: documents x citations
     x_col = settings.Setting("")
     y_col = settings.Setting("")
     size_col = settings.Setting(_NONE)
@@ -219,6 +225,7 @@ class OWBiblioScatter(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._df = None
         self._data = None
         self._num_cols = []
@@ -283,10 +290,26 @@ class OWBiblioScatter(OWWidget):
         self.controlArea.layout().addWidget(self.plot_btn)
         self.status = QLabel(""); self.status.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status)
+        how = gui.widgetBox(self.controlArea, "Selecting")
+        how_label = QLabel(
+            "<small>Click a point (Ctrl+click for more, or drag a rectangle) to select "
+            "entities; they go to <b>Selected</b>.<br><br>"
+            "<b>To get the documents behind them:</b> draw a second link into this widget, "
+            "from the widget that holds the documents (Bibliographic Data, Data Filter …) "
+            "to the input <b>Documents</b>. The documents of the selected entities then "
+            "come out on <b>Selected Documents</b>.</small>")
+        how_label.setWordWrap(True)
+        how.layout().addWidget(how_label)
         self.controlArea.layout().addStretch(1)
 
         self.graph = PlotGraph(self)
         self.mainArea.layout().addWidget(self.graph)
+        self.legend_label = QLabel("")
+        self.legend_label.setWordWrap(True)
+        self.mainArea.layout().addWidget(self.legend_label)
+        self._docs = None
+        self._docs_df = None
+        self._selected_rows = []
         self._update_controls()
 
     # ----------------------------------------------------------------- helpers
@@ -411,16 +434,50 @@ class OWBiblioScatter(OWWidget):
 
     def _colors_for(self, idx, color_col):
         n = len(idx)
+        self._legend_html = ""
         if color_col in (_NONE, "") or color_col not in self._df.columns:
             return [QColor("#4a90d9")] * n
         if pd.api.types.is_numeric_dtype(self._df[color_col]):
-            v = self._num(color_col).iloc[idx].fillna(0).values.astype(float)
-            lo, hi = (v.min(), v.max()) if len(v) else (0.0, 1.0)
+            v = self._num(color_col).iloc[idx].values.astype(float)
+            known = v[~np.isnan(v)]
+            lo, hi = (known.min(), known.max()) if len(known) else (0.0, 1.0)
             rng = (hi - lo) or 1.0
-            return _cmap_colors([(x - lo) / rng for x in v], self.colormap)
+            colors = _cmap_colors([((x - lo) / rng) if x == x else 0.0 for x in v], self.colormap)
+            # legend: the colour scale from the smallest to the largest value
+            steps = _cmap_colors([k / 11 for k in range(12)], self.colormap)
+            ramp = "".join(f'<span style="color:{c.name()}">█</span>' for c in steps)
+            self._legend_html = (f"<b>Colour — {color_col}:</b> {lo:.4g} {ramp} {hi:.4g}")
+            return colors
         cats = self._df[color_col].iloc[idx].astype(str).tolist()
         uniq = {c: i for i, c in enumerate(dict.fromkeys(cats))}
+        shown = list(uniq)[:12]
+        self._legend_html = (f"<b>Colour — {color_col}:</b> " + "&nbsp;&nbsp;".join(
+            f'<span style="color:{PALETTE[uniq[c] % len(PALETTE)]}">■</span> {c}' for c in shown)
+            + (" …" if len(uniq) > len(shown) else ""))
         return [QColor(PALETTE[uniq[c] % len(PALETTE)]) for c in cats]
+
+    def _show_legend(self, size_col=None):
+        """Legend below the plot: what colour and size stand for."""
+        parts = [getattr(self, "_legend_html", "")]
+        if size_col not in (None, _NONE, "") and size_col in self._df.columns:
+            parts.append(f"<b>Size:</b> {size_col}")
+        self.legend_label.setText("&nbsp;&nbsp;&nbsp;".join(p for p in parts if p))
+
+    def _tip_for(self, i, cols):
+        """Hover text: the entity and its value in every statistic in use."""
+        lines = [self._ent_label(i)]
+        seen = set()
+        for col in cols:
+            if col in (None, _NONE, "") or col in seen or col not in self._df.columns:
+                continue
+            seen.add(col)
+            v = self._df.iloc[i][col]
+            if isinstance(v, (float, np.floating)):
+                text = "" if v != v else f"{v:.4g}"
+            else:
+                text = str(v)
+            lines.append(f"{col}: {text}")
+        return "\n".join(lines)
 
     def _sizes_for(self, idx, size_col):
         n = len(idx)
@@ -491,8 +548,8 @@ class OWBiblioScatter(OWWidget):
             spots.append({"pos": (float(px[k]), float(py[k])), "data": k,
                           "size": sizes[k], "brush": pg.mkBrush(colors[k]),
                           "pen": pg.mkPen("k", width=2 if sel else 0.4)})
-            points.append({"idx": i, "tip": f"{self._ent_label(i)}\n"
-                           f"{x}: {xv[k]:.4g}\n{y}: {yv[k]:.4g}"})
+            points.append({"idx": i, "tip": self._tip_for(
+                i, [x, y, self.size_col, self.color_col])})
         self.graph._scatter.setData(spots)
         self.graph.getPlotItem().addItem(self.graph._scatter)
         self.graph.getPlotItem().addItem(self.graph._tip)
@@ -506,7 +563,9 @@ class OWBiblioScatter(OWWidget):
         self.graph.setLabel("bottom", x)
         self.graph.setLabel("left", y)
         self.graph.getViewBox().autoRange()
-        self.status.setText(f"{len(idx)} entities shown")
+        self._show_legend(self.size_col)
+        self.status.setText(f"{len(idx)} entities shown — click a point to select it "
+                            "(Ctrl+click for several)")
 
     # ---- bar ------------------------------------------------------------
     def _plot_bar(self):
@@ -537,6 +596,7 @@ class OWBiblioScatter(OWWidget):
         self.graph.setXRange(0, vmax * 1.05 if vmax > 0 else 1.0)
         self.graph._points = [{"idx": order[k], "yrow": ypos[k],
                                "tip": labels[k]} for k in range(n)]
+        self._show_legend()
         self.status.setText(f"{n} entities sorted by {y}  (click a bar to select)")
 
     # ---- projection -----------------------------------------------------
@@ -565,7 +625,8 @@ class OWBiblioScatter(OWWidget):
             spots.append({"pos": (float(comp[k, 0]), float(comp[k, 1])), "data": k,
                           "size": sizes[k], "brush": pg.mkBrush(colors[k]),
                           "pen": pg.mkPen("k", width=2 if sel else 0.4)})
-            points.append({"idx": k, "tip": self._ent_label(k)})
+            points.append({"idx": k, "tip": self._tip_for(
+                k, [self.size_col, self.color_col] + list(cols[:6]))})
         self.graph._scatter.setData(spots)
         self.graph.getPlotItem().addItem(self.graph._scatter)
         self.graph.getPlotItem().addItem(self.graph._tip)
@@ -576,6 +637,7 @@ class OWBiblioScatter(OWWidget):
                                 anchor=(0, 0.5))
                 t.setPos(float(comp[k, 0]), float(comp[k, 1]))
                 self.graph.getPlotItem().addItem(t)
+        self._show_legend(self.size_col)
         self.graph.setLabel("bottom", "PC1")
         self.graph.setLabel("left", "PC2")
         self.graph.getViewBox().autoRange()
@@ -584,11 +646,48 @@ class OWBiblioScatter(OWWidget):
                             f"PC1 {var[0]*100:.0f}%, PC2 {var[1]*100:.0f}%")
 
     # ----------------------------------------------------------------- output
+    @Inputs.documents
+    def set_documents(self, data):
+        self._docs = data
+        self._docs_df = _table_to_df(data) if data is not None else None
+        self._send_documents()
+
     def on_selection(self, original_indices):
         if self._data is None or not original_indices:
-            self.Outputs.selected.send(None); return
+            self._selected_rows = []
+            self.Outputs.selected.send(None)
+            self._send_documents()
+            return
         idx = [i for i in original_indices if 0 <= i < len(self._data)]
+        self._selected_rows = idx
         self.Outputs.selected.send(self._data[idx] if idx else None)
+        self._send_documents()
+
+    def _send_documents(self):
+        """Documents of the selected entities, when the documents are connected."""
+        from orangebib import counting
+        rows = getattr(self, "_selected_rows", [])
+        if self._docs is None or self._docs_df is None or self._df is None or not rows:
+            self.Outputs.selected_documents.send(None)
+            if rows and self._docs is None:
+                self.status.setText(
+                    f"{len(rows)} selected. Their documents are not sent on, because no "
+                    "document table is connected to the input 'Documents' (see Selecting).")
+            return
+        ent_col = self._entity_col()
+        if ent_col is None:
+            self.Outputs.selected_documents.send(None)
+            return
+        names = [str(self._df.iloc[i][ent_col]) for i in rows]
+        all_names = self._df[ent_col].astype(str).tolist()
+        doc_col = counting.find_entity_column(self._docs_df, all_names, ent_col)
+        if doc_col is None:
+            self.status.setText("The selected entities were not found in the connected documents.")
+            self.Outputs.selected_documents.send(None)
+            return
+        doc_rows = counting.rows_with_entities(self._docs_df[doc_col], names)
+        self.status.setText(f"{len(names)} selected → {len(doc_rows)} documents (column '{doc_col}')")
+        self.Outputs.selected_documents.send(self._docs[doc_rows] if doc_rows else None)
 
 
 if __name__ == "__main__":

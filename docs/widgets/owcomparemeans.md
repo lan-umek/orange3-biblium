@@ -29,5 +29,6 @@ at once.
 - **Dependent (numeric)** — the variable compared.
 - **Group by** — the grouping variable (or use multiple binary group columns).
 - **Alpha** — significance level.
+- Tabs **Statistical tests** and **Post-hoc comparisons** show the omnibus tests, the test of equal variances and the pairwise comparisons that are also sent to the outputs.
 
 **Actions:** `Compare`.

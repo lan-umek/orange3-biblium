@@ -31,5 +31,7 @@ emerging/declining and basic themes. Clicking a cluster outputs its documents.
 - **Top N Items** — keep the N most frequent terms.
 - **Synonyms (Merge Items)** — thesaurus rules to merge term variants (separator `;`).
 - **Auto apply** — recompute on change.
+- Tab **Map** — the strategic diagram: centrality (x) against density (y), bubble size by occurrences, dashed lines at the medians, the four quadrants named. Click a bubble to select the theme and send its documents to *Selected Documents*.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** `Generate Thematic Map`.

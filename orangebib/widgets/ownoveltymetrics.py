@@ -73,11 +73,12 @@ COMBO_CANDIDATES = ["References", "Cited References", "CR", "oa_referenced_works
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -88,10 +89,13 @@ def _df_to_table(df: Optional[pd.DataFrame]) -> Optional[Table]:
     for c in df.columns:
         s = pd.to_numeric(df[c], errors="coerce")
         if s.notna().mean() > 0.6:
-            attrs.append(ContinuousVariable(str(c))); X.append(s.fillna(0).values)
+            # a missing value stays missing (Orange shows "?"), it is not 0
+            attrs.append(ContinuousVariable(str(c))); X.append(s.values.astype(float))
         else:
             metas.append(StringVariable(str(c)))
-            M.append(df[c].astype(str).values)
+            M.append(np.array(["" if (v is None or (isinstance(v, float) and v != v)
+                                      or str(v).lower() in ("nan", "none", "<na>"))
+                               else str(v) for v in df[c]], dtype=object))
     n = len(df)
     Xarr = np.column_stack(X) if X else np.empty((n, 0))
     Marr = np.column_stack(M) if M else np.empty((n, 0), dtype=object)
@@ -176,6 +180,7 @@ class OWNoveltyMetrics(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -248,7 +253,11 @@ class OWNoveltyMetrics(OWWidget):
             if self.combo_col in cols:
                 self.combo.setCurrentText(self.combo_col)
             elif cols:
-                self.combo_col = cols[0]
+                # keywords or the title rather than whatever column comes first
+                preferred = next((c for c in ("Author Keywords", "Index Keywords", "Keywords",
+                                              "Title", "Abstract") if c in cols), cols[0])
+                self.combo.setCurrentText(preferred)
+                self.combo_col = preferred
         self.combo.blockSignals(False)
         if hasattr(self, "sep_row"):
             self._on_combo_changed(self.combo.currentText())
@@ -425,7 +434,12 @@ class OWNoveltyMetrics(OWWidget):
                 num = None
                 if isinstance(v, (int, float, np.floating, np.integer)) and not isinstance(v, bool):
                     num = float(v)
-                it = _NumItem(f"{v:g}" if num is not None else str(v), num)
+                if num is not None and num != num:        # NaN: nothing to show
+                    it = _NumItem("", None)
+                elif num is None and str(v).lower() in ("nan", "none", "<na>"):
+                    it = _NumItem("", None)
+                else:
+                    it = _NumItem(f"{v:g}" if num is not None else str(v), num)
                 self.table.setItem(r, c, it)
         self.table.resizeColumnsToContents()
         self.table.setSortingEnabled(True)

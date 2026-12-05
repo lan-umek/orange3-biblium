@@ -52,11 +52,12 @@ DOI_RE = re.compile(r'10\.\d{4,9}/[-._;()/:A-Za-z0-9]+')
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -124,6 +125,7 @@ class OWSelfCitation(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
 

@@ -116,9 +116,11 @@ def build_openalex_citation_network(
         # references are OpenAlex work IDs -> the document id MUST also be its
         # OpenAlex work id (matching DOIs against OpenAlex IDs yields no edges,
         # which is why Scopus-enriched-with-OpenAlex looked like isolated nodes)
-        actual_id_col = find_col([id_col, "oa_openalex_id", "openalex_id",
+        # ... and a column that is known to hold OpenAlex ids comes before
+        # the generic id column, which for Scopus or WoS data holds an EID/UT
+        actual_id_col = find_col(["oa_openalex_id", "openalex_id",
                                   "ids.openalex", "OpenAlex ID", "oa_id",
-                                  "work_id", "id", "unique-id"])
+                                  "work_id", id_col, "id", "unique-id"])
     else:
         actual_id_col = find_col([id_col, "id", "unique-id", "DOI", "doi",
                                   "EID", "UT", "PubMed ID", "pmid"])
@@ -545,6 +547,7 @@ class OWCitationNetwork(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._columns = []
@@ -629,6 +632,9 @@ class OWCitationNetwork(OWWidget):
         ball = QPushButton("Save all (.net + .clu + .vec)")
         ball.clicked.connect(lambda: self._export_pajek("all"))
         ebox.layout().addWidget(ball)
+        bother = QPushButton("Other formats… (GraphML, GEXF, CSV)")
+        bother.clicked.connect(self._export_other)
+        ebox.layout().addWidget(bother)
         self.controlArea.layout().addStretch()
     
     def _on_change(self):
@@ -1024,6 +1030,28 @@ class OWCitationNetwork(OWWidget):
                 t.setPos(pos[n][0], pos[n][1] + dy)
                 self.graph.addItem(t)
         self.graph.getViewBox().autoRange()
+
+
+    def _export_other(self):
+        """GraphML, GEXF (Gephi) or CSV, with the properties of the documents."""
+        G = getattr(self, "_G", None)
+        if G is None or G.number_of_nodes() == 0:
+            return
+        from orangebib import netexport
+        from AnyQt.QtWidgets import QFileDialog as _QFileDialog
+        path, chosen = _QFileDialog.getSaveFileName(
+            self, "Export network", "citation_network",
+            ";;".join(label for label, ext in netexport.FORMATS if ext != ".net"))
+        if not path:
+            return
+        import os
+        if not os.path.splitext(path)[1]:
+            path += next((ext for label, ext in netexport.FORMATS if label == chosen), ".graphml")
+        try:
+            netexport.export_graph(path, G)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("network export failed")
+            self.Error.build_failed(f"Export failed: {exc}")
 
     def _export_pajek(self, kind):
         if self._G is None or self._G.number_of_nodes() == 0:

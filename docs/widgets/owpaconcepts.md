@@ -31,5 +31,6 @@ distribution summary — a quick way to map a corpus onto established PA themes.
 - **Select PA Concepts** — choose which built-in concepts to apply.
 - **Custom Concepts** — browse/load a custom dictionary; reset to default.
 - **Auto apply** — re-tag on change.
+- The keywords of a concept show on hover; double-click (or *Edit keywords…*) changes them. The edits are kept with the workflow and the concepts can be saved to a file.
 
 **Actions:** `Create PA Concept Variables`, `Select All` / `Select None`, `Keywords Preview`, `Browse`, `Reset to Default`, `Export Results`.

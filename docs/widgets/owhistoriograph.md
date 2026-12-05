@@ -29,5 +29,7 @@ ideas, à la HistCite / CiteNet Explorer.
 - **Node size** — sizing metric (local citation score).
 - **Labels** — node label format.
 - **Curved edges / Show labels** — display options.
+- **Export network…** — Pajek (`.net`, `.clu`, `.vec`), GraphML, GEXF (Gephi) or CSV tables of nodes and edges.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** `Build historiograph`.

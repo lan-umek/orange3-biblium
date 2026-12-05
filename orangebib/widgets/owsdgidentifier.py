@@ -306,6 +306,8 @@ class OWSDGIdentifier(OWWidget):
         data = Output("Data", Table, default=True, doc="Data with SDG variables")
         sdg_summary = Output("SDG Summary", Table, doc="Summary of SDG distribution")
         sdg_documents = Output("SDG Documents", Table, doc="Documents with at least one SDG")
+        selected_documents = Output("Selected SDG Documents", Table,
+                                    doc="Documents of the goals selected in the 'By SDG' table")
     
     # Settings
     field_index = settings.Setting(0)
@@ -333,6 +335,7 @@ class OWSDGIdentifier(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -435,6 +438,11 @@ class OWSDGIdentifier(OWWidget):
         self.results_tabs = QTabWidget()
         self.results_table = QTableWidget()
         self.results_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.results_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.results_table.setToolTip(
+            "Select one or more goals (Ctrl+click, Shift+click): the documents that belong to\n"
+            "any of them are sent to the output 'Selected SDG Documents'.")
+        self.results_table.itemSelectionChanged.connect(self._send_selected_sdgs)
         self.results_table.setSortingEnabled(True)
         self.results_tabs.addTab(self.results_table, "By SDG")
         self.pillar_table = QTableWidget()
@@ -570,14 +578,15 @@ class OWSDGIdentifier(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _clear_results(self):
@@ -854,7 +863,30 @@ class OWSDGIdentifier(OWWidget):
         sdg_indices = np.where(self._results["Has_SDG"] == 1)[0].tolist()
         sdg_docs_table = output_table[sdg_indices] if sdg_indices else None
         
+        self._output_table = output_table
         self._send_outputs(output_table, summary_table, sdg_docs_table)
+        self._send_selected_sdgs()
+
+    def _send_selected_sdgs(self):
+        """Documents that belong to any goal selected in the 'By SDG' table."""
+        table = getattr(self, "_output_table", None)
+        if self._results is None or table is None:
+            self.Outputs.selected_documents.send(None)
+            return
+        goals = set()
+        for item in self.results_table.selectedItems():
+            first = self.results_table.item(item.row(), 0)
+            digits = "".join(ch for ch in (first.text() if first else "") if ch.isdigit())
+            if digits and f"SDG{int(digits)}" in self._results.columns:
+                goals.add(f"SDG{int(digits)}")
+        if not goals:
+            self.Outputs.selected_documents.send(None)
+            return
+        mask = np.zeros(len(self._results), dtype=bool)
+        for col in goals:
+            mask |= (self._results[col].values == 1)
+        rows = np.where(mask)[0].tolist()
+        self.Outputs.selected_documents.send(table[rows] if rows else None)
     
     def _send_outputs(self, data: Optional[Table], summary: Optional[Table], sdg_docs: Optional[Table]):
         """Send outputs."""

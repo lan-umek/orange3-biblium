@@ -157,6 +157,40 @@ def split_list_cell(value: Any, sep: str) -> list[str]:
 # Orange Table <-> pandas DataFrame
 # =============================================================================
 
+def decode_column(table, var):
+    """Column of ``table`` for ``var`` as the user sees it.
+
+    Orange keeps a categorical (discrete) column as the numbers of its
+    categories; read as they are, a column such as Document Type would show
+    0, 1, 2 instead of article, review, book. Categories are therefore
+    returned by name. Two kinds of categorical column stay numbers, so that
+    code comparing with 0 or 1 keeps working: one whose names are all numbers
+    (the 0/1 indicator columns made by Setup Groups), and a yes/no column
+    (False/True, No/Yes), which becomes 0 and 1."""
+    col = table.get_column(var)
+    if not getattr(var, "is_discrete", False):
+        return col
+    names = list(var.values)
+    try:
+        numbers = [float(n) for n in names]
+    except (TypeError, ValueError):
+        numbers = None
+    if numbers is None and names:
+        truth = {"false": 0.0, "true": 1.0, "no": 0.0, "yes": 1.0}
+        lowered = [str(n).strip().lower() for n in names]
+        if all(n in truth for n in lowered) and (
+                set(lowered) <= {"false", "true"} or set(lowered) <= {"no", "yes"}):
+            numbers = [truth[n] for n in lowered]
+    out = np.empty(len(col), dtype=float if numbers is not None else object)
+    for i, v in enumerate(col):
+        ok = v == v and 0 <= int(v) < len(names)
+        if numbers is not None:
+            out[i] = numbers[int(v)] if ok else np.nan
+        else:
+            out[i] = names[int(v)] if ok else None
+    return out
+
+
 def table_to_df(table: Table | None) -> pd.DataFrame:
     """Convert an Orange Table to a pandas DataFrame.
 
@@ -171,7 +205,7 @@ def table_to_df(table: Table | None) -> pd.DataFrame:
     for group in (domain.attributes, domain.class_vars, domain.metas):
         for var in group:
             try:
-                data[var.name] = table.get_column(var)
+                data[var.name] = decode_column(table, var)
             except Exception:  # noqa: BLE001
                 # Fall back to indexed access
                 try:

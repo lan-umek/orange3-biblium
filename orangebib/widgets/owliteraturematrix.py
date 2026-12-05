@@ -142,6 +142,7 @@ class OWLiteratureMatrix(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None

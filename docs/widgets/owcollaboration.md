@@ -30,6 +30,8 @@ items found in the same record:
   and multi-unit documents (for countries the classical SCP and MCP),
   the collaboration share, the number of partners and the total link strength.
 
+The collaboration network is drawn in the widget and can be coloured by the average publication year of each unit.
+
 ## Inputs
 - **Data** (`Table`) — bibliographic data with authors and affiliations (or countries).
 
@@ -40,6 +42,8 @@ items found in the same record:
 - **Edge Data** (`Table`) — Source/Target/Weight; connect it to **Plot
   Bibliometric Network** for layouts, the density view and Pajek export.
 - **Collaboration Matrix** (`Table`) — unit × unit co-authorship counts.
+- **Selected Nodes** (`Table`) — The units selected in the picture.
+- **Selected Documents** (`Table`) — Documents (co-)authored by the selected units.
 
 ## Controls
 - **Collaboration between** — Countries, Institutions or Authors.
@@ -47,5 +51,11 @@ items found in the same record:
   level; for countries also *(parse from affiliations)*.
 - **Top N units** — keep the N units with most documents.
 - **Min co-authored documents** — minimum link weight.
+- **Partition** — the method that groups the nodes (Louvain, greedy modularity, label propagation, connected components, none).
+- **Colour by** — the groups, or a numeric property of the nodes (for instance the average year); the legend below the picture shows the scale.
+- **Labels for top** / **Label size** / **Show labels** — which nodes are labelled (0 = all) and how large.
+- **Hide isolated nodes** / **Largest connected component only** — leave out nodes without links, or everything outside the largest component. The export then writes what is shown.
+- **Selection** — click a node (Ctrl+click for several); the nodes go to *Selected Nodes* and their documents to *Selected Documents*.
+- **Export network…** — Pajek (`.net` with the partition in `.clu` and numeric properties in `.vec`), GraphML, GEXF (Gephi) or CSV tables of nodes and edges. **Save image…** — PNG, SVG or JPG.
 
 **Actions:** `Build` (the network is also rebuilt when the data or a setting changes).

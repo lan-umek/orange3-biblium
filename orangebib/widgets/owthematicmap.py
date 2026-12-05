@@ -21,6 +21,7 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
+from AnyQt.QtCore import Qt as _QtCore_Qt
 from AnyQt.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QComboBox, QTableWidget, QTableWidgetItem, QTabWidget,
@@ -300,6 +301,7 @@ class OWThematicMap(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -378,6 +380,30 @@ class OWThematicMap(OWWidget):
         self.tabs = QTabWidget()
         main_layout.addWidget(self.tabs)
         
+        # Map: centrality against density, one bubble per theme
+        self.map_widget = QWidget()
+        map_layout = QVBoxLayout(self.map_widget)
+        self.map_plot = None
+        try:
+            import pyqtgraph as pg
+            self._pg = pg
+            self.map_plot = pg.PlotWidget(background="w")
+            self.map_plot.setLabel("bottom", "Centrality (relevance)")
+            self.map_plot.setLabel("left", "Density (development)")
+            self.map_plot.getPlotItem().setMenuEnabled(False)
+            map_layout.addWidget(self.map_plot)
+            hint = QLabel("Bubble size = occurrences. Dashed lines = medians. "
+                          "Click a bubble to select the theme and send its documents on.")
+            hint.setStyleSheet("color: #6c757d;")
+            hint.setWordWrap(True)
+            map_layout.addWidget(hint)
+            from orangebib.plotexport import add_save_image_button
+            add_save_image_button(map_layout, self, self.map_plot, "thematic_map")
+        except Exception:  # noqa: BLE001  (pyqtgraph missing: tables still work)
+            logger.exception("thematic map plot unavailable")
+            map_layout.addWidget(QLabel("The map needs pyqtgraph."))
+        self.tabs.addTab(self.map_widget, "🗺️ Map")
+
         # Clusters table
         self.clusters_widget = QWidget()
         clusters_layout = QVBoxLayout(self.clusters_widget)
@@ -448,6 +474,77 @@ class OWThematicMap(OWWidget):
         guide_layout.addWidget(guide_text)
         self.tabs.addTab(self.guide_widget, "📖 Guide")
     
+    QUADRANT_COLORS = {
+        "Motor Themes": "#16a34a", "Niche Themes": "#7c3aed",
+        "Basic Themes": "#2563eb", "Emerging/Declining": "#ea580c",
+    }
+
+    def _draw_map(self):
+        """Scatter of themes: centrality (x) against density (y)."""
+        if self.map_plot is None:
+            return
+        pg = self._pg
+        plot = self.map_plot
+        plot.clear()
+        df = self._result_df
+        if df is None or len(df) == 0:
+            return
+        x = df["Centrality"].astype(float).to_numpy()
+        y = df["Density"].astype(float).to_numpy()
+        occ = df["Occurrences"].astype(float).to_numpy()
+        top = float(occ.max()) if len(occ) and occ.max() > 0 else 1.0
+        sizes = 14 + 46 * np.sqrt(occ / top)
+        selected = self.clusters_table.selectedItems()
+        sel_row = selected[0].row() if selected else -1
+        brushes, pens = [], []
+        for i, quadrant in enumerate(df["Quadrant"]):
+            color = pg.mkColor(self.QUADRANT_COLORS.get(quadrant, "#6b7280"))
+            color.setAlpha(170)
+            brushes.append(pg.mkBrush(color))
+            pens.append(pg.mkPen("#111827", width=3) if i == sel_row
+                        else pg.mkPen("#374151", width=1))
+        mx, my = float(np.median(x)), float(np.median(y))
+        dash = pg.mkPen("#9ca3af", width=1, style=_QtCore_Qt.DashLine)
+        plot.addItem(pg.InfiniteLine(pos=mx, angle=90, pen=dash))
+        plot.addItem(pg.InfiniteLine(pos=my, angle=0, pen=dash))
+        scatter = pg.ScatterPlotItem(x=x, y=y, size=sizes, brush=brushes, pen=pens,
+                                     data=list(range(len(df))))
+        scatter.sigClicked.connect(self._on_map_clicked)
+        plot.addItem(scatter)
+        for i in range(len(df)):
+            words = str(df.iloc[i]["Label"]).split("; ")
+            text = pg.TextItem("\n".join(words[:3]), color="#111827", anchor=(0.5, 0.5))
+            text.setPos(float(x[i]), float(y[i]))
+            text.setToolTip(
+                f"{df.iloc[i]['Quadrant']}\nCentrality {x[i]:.3f}, density {y[i]:.3f}\n"
+                f"Occurrences {int(occ[i])}\n{df.iloc[i]['Top Keywords']}")
+            plot.addItem(text)
+        # quadrant captions in the corners
+        xr = (float(x.min()), float(x.max()))
+        yr = (float(y.min()), float(y.max()))
+        px = (xr[1] - xr[0]) * 0.12 or 0.1
+        py = (yr[1] - yr[0]) * 0.12 or 0.1
+        plot.setXRange(xr[0] - px, xr[1] + px, padding=0)
+        plot.setYRange(yr[0] - py, yr[1] + py, padding=0)
+        corners = [("Niche Themes", xr[0] - px, yr[1] + py, (0, 0)),
+                   ("Motor Themes", xr[1] + px, yr[1] + py, (1, 0)),
+                   ("Emerging/Declining", xr[0] - px, yr[0] - py, (0, 1)),
+                   ("Basic Themes", xr[1] + px, yr[0] - py, (1, 1))]
+        for name, cx, cy, anchor in corners:
+            cap = pg.TextItem(name, color=self.QUADRANT_COLORS[name], anchor=anchor)
+            font = cap.textItem.font(); font.setBold(True); cap.setFont(font)
+            cap.setPos(cx, cy)
+            plot.addItem(cap)
+
+    def _on_map_clicked(self, _scatter, points, *_):
+        if not len(points):
+            return
+        row = points[0].data()
+        if row is not None and 0 <= int(row) < self.clusters_table.rowCount():
+            self.clusters_table.selectRow(int(row))
+            from AnyQt.QtCore import QTimer      # redraw after the click has been handled
+            QTimer.singleShot(0, self._draw_map)
+
     def _on_field_changed(self, index):
         self.field_index = index
         if self.auto_apply and self._df is not None:
@@ -518,14 +615,15 @@ class OWThematicMap(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _find_field_column(self) -> Optional[str]:
@@ -606,6 +704,8 @@ class OWThematicMap(OWWidget):
         self.quadrant_table.clear()
         self.quadrant_table.setRowCount(0)
         self.keywords_text.clear()
+        if self.map_plot is not None:
+            self.map_plot.clear()
         self.info_label.setText("Load data and click 'Generate Thematic Map'")
     
     def commit(self):
@@ -674,6 +774,7 @@ class OWThematicMap(OWWidget):
             self.info_label.setText(f"Found {n_clusters} clusters from {n_items} items")
             
             self._update_displays()
+            self._draw_map()
             self._send_outputs()
             
         except Exception as e:

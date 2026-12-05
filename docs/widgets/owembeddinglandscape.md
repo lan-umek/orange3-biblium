@@ -21,9 +21,12 @@ coordinates and a cluster label per document.
 
 ## Outputs
 - **Coordinates** (`Table`) — 2-D coordinates + cluster per document.
+- **Selected Documents** (`Table`) — Documents (or whole clusters) selected in the landscape.
 
 ## Controls
 - **Text column** — the field embedded (e.g. Abstract).
 - **Clusters** — number of clusters to form.
+- Click a document, or a cluster, to send the documents to *Selected Documents*.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** `Build Landscape`.

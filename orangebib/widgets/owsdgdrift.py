@@ -46,11 +46,12 @@ _SEPS = ["||", "|", "; ", ";", ", "]
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -99,11 +100,18 @@ def ensure_sdg_columns(df: pd.DataFrame) -> pd.DataFrame:
     for v in out[multi]:
         nums = set()
         for tok in _split_multi(v):
-            m = re.search(r'(\d{1,2})', tok)
-            if m:
-                k = int(m.group(1))
-                if 1 <= k <= 17:
-                    nums.add(k)
+            # a goal given by its number ("SDG 3", an address ending in /3) or
+            # by its name ("Good health and well-being")
+            try:
+                from orangebib.counting import sdg_number
+                k = sdg_number(tok)
+            except Exception:  # noqa: BLE001
+                k = None
+            if k is None:
+                m = re.search(r'(\d{1,2})', str(tok))
+                k = int(m.group(1)) if m else None
+            if k is not None and 1 <= k <= 17:
+                nums.add(k)
         rows_sdgs.append(nums); found |= nums
     for k in sorted(found):
         out[f"SDG {k}"] = [1 if k in s else 0 for s in rows_sdgs]
@@ -170,6 +178,7 @@ class OWSDGDrift(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -189,6 +198,8 @@ class OWSDGDrift(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, lambda: self.graph, "sdg_drift")
         self.controlArea.layout().addStretch(1)
 
         self.summary_label = QLabel("No data"); self.summary_label.setWordWrap(True)

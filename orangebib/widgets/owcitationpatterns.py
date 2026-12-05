@@ -917,6 +917,7 @@ class OWCitationPatterns(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data = None
         self._df = None
@@ -1070,6 +1071,10 @@ class OWCitationPatterns(OWWidget):
         
         self.table = QTableWidget()
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        # several papers at once: Ctrl+click adds one, Shift+click a range
+        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.table.setToolTip("Select one or more papers (Ctrl+click, Shift+click) to send "
+                              "them to the output 'Selected Documents'.")
         self.table.setSortingEnabled(True)
         self.table.itemSelectionChanged.connect(self._on_table_selection)
         self.tabs.addTab(self.table, "📋 Data")
@@ -1124,7 +1129,13 @@ class OWCitationPatterns(OWWidget):
     
     def _on_table_selection(self):
         """Handle table selection."""
-        rows = set(item.row() for item in self.table.selectedItems())
+        # the row of the table is not the row of the results once the table
+        # has been sorted: every row carries the label of its result
+        rows = set()
+        for item in self.table.selectedItems():
+            first = self.table.item(item.row(), 0)
+            label = first.data(Qt.UserRole) if first is not None else None
+            rows.add(item.row() if label is None else label)
         self._selected_indices = list(rows)
         self.sel_label.setText(f"Selected: {len(rows)} papers")
         self._send_selected()
@@ -1275,6 +1286,8 @@ class OWCitationPatterns(OWWidget):
                 if col == "Pattern":
                     item.setBackground(QColor(color))
                     item.setForeground(QColor("white"))
+                if j == 0:
+                    item.setData(Qt.UserRole, idx)
                 
                 self.table.setItem(i, j, item)
         
@@ -1415,6 +1428,37 @@ class OWCitationPatterns(OWWidget):
         table = Table.from_numpy(domain, X, Y, metas=M)
         self.Outputs.classified.send(table)
     
+    def _input_rows_for(self, df):
+        """Rows of the input table for the papers in ``df`` (matched by DOI,
+        else by title); [] when the input cannot be matched."""
+        src = self._df
+        if src is None or self._data is None or len(src) != len(self._data):
+            return []
+
+        def norm(v):
+            return "".join(ch for ch in str(v).lower() if ch.isalnum())
+
+        doi_col = next((c for c in ("DOI", "doi") if c in src.columns), None)
+        title_col = next((c for c in ("Title", "title", "TI") if c in src.columns), None)
+        by_doi, by_title = {}, {}
+        if doi_col:
+            for i, v in enumerate(src[doi_col]):
+                key = str(v).lower().replace("https://doi.org/", "").strip()
+                if key and key not in ("nan", "none"):
+                    by_doi.setdefault(key, i)
+        if title_col:
+            for i, v in enumerate(src[title_col]):
+                by_title.setdefault(norm(v), i)
+        rows = set()
+        for _, row in df.iterrows():
+            doi = str(row.get("DOI", "") or "").lower().replace("https://doi.org/", "").strip()
+            found = by_doi.get(doi) if doi and doi not in ("nan", "none") else None
+            if found is None:
+                found = by_title.get(norm(row.get("Title", "")))
+            if found is not None:
+                rows.add(found)
+        return sorted(rows)
+
     def _send_selected(self):
         """Send selected documents."""
         if self._result_df is None or not self._selected_indices:
@@ -1430,6 +1474,13 @@ class OWCitationPatterns(OWWidget):
         
         if df.empty:
             self.Outputs.selected.send(None)
+            return
+
+        # Prefer the selected papers as rows of the input table, so that all
+        # their columns travel on; fall back to the pattern measures alone.
+        original = self._input_rows_for(df)
+        if original:
+            self.Outputs.selected.send(self._data[original])
             return
         
         attrs = [

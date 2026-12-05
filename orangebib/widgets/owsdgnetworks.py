@@ -91,11 +91,12 @@ _SEPS = ["||", "|", "; ", ";", ", "]
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -146,11 +147,18 @@ def ensure_sdg_columns(df: pd.DataFrame) -> pd.DataFrame:
     for v in out[multi]:
         nums = set()
         for tok in _split_multi(v):
-            m = re.search(r'(\d{1,2})', tok)
-            if m:
-                n = int(m.group(1))
-                if 1 <= n <= 17:
-                    nums.add(n)
+            # a goal may be given by its number ("SDG 3", an address ending in
+            # /3) or by its name ("Good health and well-being")
+            try:
+                from orangebib.counting import sdg_number
+                n = sdg_number(tok)
+            except Exception:  # noqa: BLE001
+                n = None
+            if n is None:
+                m = re.search(r'(\d{1,2})', str(tok))
+                n = int(m.group(1)) if m else None
+            if n is not None and 1 <= n <= 17:
+                nums.add(n)
         rows_sdgs.append(nums)
         found |= nums
     for n in sorted(found):
@@ -204,9 +212,19 @@ class OWSDGNetworks(OWWidget):
         connections = Output("Connections", Table, doc="Top SDG co-occurrences")
         bridges = Output("Bridge Papers", Table, doc="Papers connecting distant SDGs")
         selected = Output("Selected SDGs", Table, doc="Metric rows for selected SDGs")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="Documents of the goals selected in the network")
 
     min_cooccurrence = settings.Setting(1)
     label_mode = settings.Setting(2)
+    # options of the network view
+    net_partition = settings.Setting("Louvain")
+    net_show_labels = settings.Setting(True)
+    net_label_top = settings.Setting(0)
+    net_color_by = settings.Setting("Groups")
+    net_font = settings.Setting(9)
+    net_hide_isolated = settings.Setting(False)
+    net_largest_only = settings.Setting(False)
 
     want_main_area = True
     resizing_enabled = True
@@ -222,6 +240,7 @@ class OWSDGNetworks(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -238,7 +257,10 @@ class OWSDGNetworks(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
-        self.controlArea.layout().addStretch(1)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self,
+                              lambda: self.view_tabs.currentWidget(), "sdg_network",
+                              text="Save image of the open tab…")
 
         self.summary_label = QLabel("No data"); self.summary_label.setWordWrap(True)
         self.mainArea.layout().addWidget(self.summary_label)
@@ -259,6 +281,15 @@ class OWSDGNetworks(OWWidget):
         self._heat_selected = set()
         hm_l.addWidget(self.heatmap)
         self.view_tabs.addTab(hm_tab, "Co-occurrence")
+        # the co-occurrence network itself
+        from orangebib.netpanel import NetworkPanel
+        net_tab = QWidget(); net_l = QVBoxLayout(net_tab)
+        net_l.setContentsMargins(0, 0, 0, 0)
+        self._net_sdgs = []
+        self.panel = NetworkPanel(self, self.controlArea.layout(), net_l,
+                                  on_selection=self._on_net_selection, default_name="sdg_network")
+        self.view_tabs.addTab(net_tab, "Network")
+        self.controlArea.layout().addStretch(1)
         self.mainArea.layout().addWidget(self.view_tabs)
 
         if not HAS_BIBLIUM:
@@ -313,12 +344,63 @@ class OWSDGNetworks(OWWidget):
         self._heat_selected = set()
         self._render_metrics(metrics)
         self._render_heatmap(norm)
+        self._render_network(norm)
         self.Outputs.selected.send(None)
+        self.Outputs.selected_documents.send(None)
         self.status_label.setText(f"Done — {n} SDGs")
         self.Information.done(n)
         self.Outputs.metrics.send(_df_to_table(metrics))
         self.Outputs.connections.send(_df_to_table(res["connections"]))
         self.Outputs.bridges.send(_df_to_table(res["bridges"]))
+
+    def _render_network(self, norm):
+        """The goals as a network: a link joins two goals found in the same
+        documents, its weight is their normalised co-occurrence."""
+        if norm is None or getattr(norm, "empty", True):
+            self.panel.clear(); self._net_sdgs = []
+            return
+        import re as _re
+
+        def number(label):
+            m = _re.search(r"(\d{1,2})", str(label))
+            return int(m.group(1)) if m else None
+
+        labels = list(norm.index)
+        values = norm.values.astype(float)
+        edges = [(i, j, float(values[i, j])) for i in range(len(labels))
+                 for j in range(i + 1, len(labels)) if values[i, j] > 0]
+        strength = [0.0] * len(labels)
+        for i, j, w in edges:
+            strength[i] += w; strength[j] += w
+        self._net_sdgs = [number(x) for x in labels]
+        names = [sdg_label(n, self.label_mode) if n is not None else str(x)
+                 for n, x in zip(self._net_sdgs, labels)]
+        self.panel.set_network(names, strength, edges,
+                               attrs={"SDG": [float(n or 0) for n in self._net_sdgs]},
+                               size_name="link strength")
+
+    def _on_net_selection(self, picked):
+        """Documents that address any of the goals selected in the network."""
+        if not picked or self._df is None or self._data is None:
+            self.Outputs.selected_documents.send(None)
+            return
+        try:
+            sdf = ensure_sdg_columns(self._df)
+        except Exception:  # noqa: BLE001
+            self.Outputs.selected_documents.send(None)
+            return
+        mask = None
+        for i in picked:
+            col = f"SDG {int(self._net_sdgs[i])}" if self._net_sdgs[i] is not None else None
+            if col is None or col not in sdf.columns:
+                continue
+            m = pd.to_numeric(sdf[col], errors="coerce").fillna(0) > 0
+            mask = m if mask is None else (mask | m)
+        if mask is None:
+            self.Outputs.selected_documents.send(None)
+            return
+        rows = [i for i, v in enumerate(mask.tolist()) if v and i < len(self._data)]
+        self.Outputs.selected_documents.send(self._data[rows] if rows else None)
 
     def _render_metrics(self, metrics):
         self.metrics_plot.clear()

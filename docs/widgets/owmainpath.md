@@ -26,5 +26,7 @@ its most recent work, i.e. the trunk of knowledge flow. Useful for telling the
 ## Controls
 - **Paper ID** / **References** — identifier and references columns.
 - **Method** — traversal-count weighting (e.g. SPC / SPLC / SPNP).
+- **Export network…** — the whole citation network; the attribute `main_path` (a partition in Pajek) marks the documents on the main path.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** `Find Main Path`.

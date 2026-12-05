@@ -78,17 +78,46 @@ def _df_to_table(df):
 class DriftWorker(QThread):
     finished = pyqtSignal(object, str)
 
-    def __init__(self, df, terms, text_col, year_col, window):
+    def __init__(self, df, terms, text_col, year_col, window, min_docs=10, min_term=3):
         super().__init__()
         self._df = df; self._terms = terms; self._tc = text_col
         self._yc = year_col; self._w = window
+        self._min_docs = min_docs; self._min_term = min_term
 
     def run(self):
         try:
-            analysis = compute_conceptual_drift(
-                self._df, target_terms=self._terms, text_col=self._tc,
-                year_col=self._yc, window_size=self._w)
-            self.finished.emit(analysis.get_summary_df(), "")
+            df = self._df.copy()
+            df[self._yc] = pd.to_numeric(df[self._yc], errors="coerce")
+            df = df[df[self._yc].notna()]
+            df[self._yc] = df[self._yc].astype(int)
+            df[self._tc] = df[self._tc].fillna("").astype(str)
+            if df.empty:
+                self.finished.emit(None, f"No document has a year in column '{self._yc}'.")
+                return
+            try:
+                analysis = compute_conceptual_drift(
+                    df, target_terms=self._terms, text_col=self._tc,
+                    year_col=self._yc, window_size=self._w,
+                    min_docs_per_window=self._min_docs,
+                    min_term_occurrences=self._min_term)
+            except ValueError as exc:
+                if "No time windows" not in str(exc):
+                    raise
+                years = df[self._yc]
+                self.finished.emit(None, (
+                    f"No period of {self._w} years has at least {self._min_docs} documents "
+                    f"({len(df)} documents, {int(years.min())}-{int(years.max())}). Lower "
+                    "'Min documents per period' or make the window longer."))
+                return
+            summary = analysis.get_summary_df()
+            if summary is None or summary.empty:
+                self.finished.emit(None, (
+                    "None of the terms occurs often enough: a term has to appear at least "
+                    f"{self._min_term} times in a period, in the column '{self._tc}'. Check "
+                    "the spelling (the text may be lower-case or stemmed), lower 'Min "
+                    "occurrences of the term', or choose another text column."))
+                return
+            self.finished.emit(summary, "")
         except Exception as exc:  # noqa: BLE001
             logger.exception("conceptual drift failed")
             self.finished.emit(None, f"{type(exc).__name__}: {exc}")
@@ -114,6 +143,9 @@ class OWConceptualDrift(OWWidget):
     terms = settings.Setting("")
     text_col = settings.Setting("")
     window_size = settings.Setting(5)
+    drift_mode = settings.Setting(0)      # 0 vs previous period, 1 vs first period
+    min_docs = settings.Setting(10)       # documents a period needs to be used
+    min_term = settings.Setting(3)        # occurrences of the term a period needs
 
     want_main_area = True
     resizing_enabled = True
@@ -129,6 +161,7 @@ class OWConceptualDrift(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -149,6 +182,24 @@ class OWConceptualDrift(OWWidget):
         self.win.valueChanged.connect(lambda v: setattr(self, "window_size", v))
         grid.addWidget(self.win, 2, 1)
         box.layout().addLayout(grid)
+        gui.spin(box, self, "min_docs", 1, 1000, label="Min documents per period:",
+                 tooltip="Periods with fewer documents are left out.")
+        gui.spin(box, self, "min_term", 1, 1000, label="Min occurrences of the term:",
+                 tooltip="A period is used for a term only if the term occurs at least "
+                         "this many times in it.")
+        gui.comboBox(box, self, "drift_mode", label="Show:", orientation="horizontal",
+                     items=["Drift from the previous period", "Drift from the first period"],
+                     callback=lambda: self._render(self._summary)
+                     if getattr(self, "_summary", None) is not None else None)
+        about = QLabel(
+            "<small>For each term, the words that appear around it are collected per "
+            "period. <b>Drift</b> is how much this context differs between two periods: "
+            "0 = the same context, 1 = entirely different. A rising line means the term is "
+            "being used in a new sense. The first period has no value when comparing with "
+            "the previous one. Points based on few documents (see the table) jump around "
+            "and should not be read; widen the window or pick more frequent terms.</small>")
+        about.setWordWrap(True)
+        box.layout().addWidget(about)
 
         self.run_btn = QPushButton("Compute Drift")
         self.run_btn.setMinimumHeight(34)
@@ -158,14 +209,23 @@ class OWConceptualDrift(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, lambda: self.graph, "conceptual_drift")
         self.controlArea.layout().addStretch(1)
 
         self.graph = pg.PlotWidget(background="w")
-        self.graph.getPlotItem().showGrid(x=True, y=True, alpha=0.2)
+        self.graph.getPlotItem().showGrid(x=False, y=False)
         self.graph.addLegend()
         self.graph.setLabel("left", "Drift vs previous")
-        self.graph.setLabel("bottom", "Window")
-        self.mainArea.layout().addWidget(self.graph)
+        self.graph.setLabel("bottom", "Period")
+        from AnyQt.QtWidgets import QSplitter, QTableWidget
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.graph)
+        self.table = QTableWidget()
+        split.addWidget(self.table)
+        split.setSizes([420, 220])
+        self.mainArea.layout().addWidget(split)
+        self._summary = None
 
         if not HAS_BIBLIUM:
             self.Error.no_biblium()
@@ -212,7 +272,8 @@ class OWConceptualDrift(OWWidget):
         self.progress_bar.setVisible(True); self.progress_bar.setRange(0, 0)
         self.status_label.setText("Computing drift...")
         self._worker = DriftWorker(self._df, terms, self.text_combo.currentText(),
-                                   self._year_col(), self.window_size)
+                                   self._year_col(), self.window_size,
+                                   self.min_docs, self.min_term)
         self._worker.finished.connect(self._on_finished, Qt.QueuedConnection)
         self._worker.start()
 
@@ -224,26 +285,63 @@ class OWConceptualDrift(OWWidget):
             self.Error.compute_error(error or "no drift computed")
             self.Outputs.drift.send(None)
             return
+        self._summary = summary
         self._render(summary)
+        self._fill_table(summary)
         nterms = summary["Term"].nunique() if "Term" in summary.columns else 1
         self.status_label.setText(f"Done — {nterms} terms")
         self.Information.done(nterms)
         self.Outputs.drift.send(_df_to_table(summary))
 
+    def _fill_table(self, summary):
+        from AnyQt.QtWidgets import QTableWidgetItem
+        t = self.table
+        t.clear()
+        t.setColumnCount(len(summary.columns)); t.setRowCount(len(summary))
+        t.setHorizontalHeaderLabels([str(c).replace("_", " ") for c in summary.columns])
+        for r in range(len(summary)):
+            for c in range(len(summary.columns)):
+                v = summary.iloc[r, c]
+                if isinstance(v, float):
+                    text = "" if v != v else f"{v:.3f}"
+                else:
+                    text = "" if v is None else str(v)
+                t.setItem(r, c, QTableWidgetItem(text))
+        t.resizeColumnsToContents()
+
     def _render(self, summary):
         self.graph.clear()
-        if "Term" not in summary.columns:
+        legend = self.graph.getPlotItem().legend
+        if legend is not None:
+            legend.clear()
+        if summary is None or "Term" not in summary.columns:
             return
-        drift_col = next((c for c in summary.columns if "drift" in c.lower()), None)
+        wanted = "Drift_vs_Baseline" if self.drift_mode == 1 else "Drift_vs_Previous"
+        drift_col = wanted if wanted in summary.columns else next(
+            (c for c in summary.columns if "drift" in c.lower()), None)
         if drift_col is None:
             return
+        # one position per period, shared by all terms, labelled with the period
+        periods = list(dict.fromkeys(str(p) for p in summary["Period"])) \
+            if "Period" in summary.columns else []
+        position = {p: i for i, p in enumerate(periods)}
         for ti, term in enumerate(summary["Term"].unique()):
             sub = summary[summary["Term"] == term].reset_index(drop=True)
-            y = pd.to_numeric(sub[drift_col], errors="coerce").values
-            x = list(range(len(y)))
+            y = pd.to_numeric(sub[drift_col], errors="coerce").to_numpy(dtype=float)
+            x = np.array([position.get(str(p), i) for i, p in enumerate(sub["Period"])]
+                         if periods else list(range(len(y))), dtype=float)
+            keep = ~np.isnan(y)          # no value is not the same as no drift
+            if not keep.any():
+                continue
             color = PALETTE[ti % len(PALETTE)]
-            self.graph.plot(x, np.nan_to_num(y, nan=0.0), pen=pg.mkPen(color, width=2),
-                            symbol="o", symbolBrush=color, symbolSize=7, name=str(term)[:20])
+            self.graph.plot(x[keep], y[keep], pen=pg.mkPen(color, width=2),
+                            symbol="o", symbolBrush=color, symbolSize=8, name=str(term)[:30])
+        if periods:
+            self.graph.getAxis("bottom").setTicks([[(i, p) for i, p in enumerate(periods)]])
+            self.graph.setXRange(-0.3, len(periods) - 0.7, padding=0)
+        self.graph.setYRange(0, 1, padding=0.02)
+        self.graph.setLabel("left", "Drift from the first period (0-1)" if self.drift_mode == 1
+                            else "Drift from the previous period (0-1)")
 
     def onDeleteWidget(self):
         if self._worker is not None and self._worker.isRunning():

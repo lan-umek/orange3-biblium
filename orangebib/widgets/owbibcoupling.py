@@ -1,45 +1,37 @@
 # -*- coding: utf-8 -*-
 """
 Bibliographic Coupling Widget
-============================
-Build and render the paper-level bibliographic coupling network — papers
-linked when they share references — using
-`biblium.addons.references_analysis.build_paper_bibliographic_coupling`.
-Requires OpenAlex-enriched data (oa_referenced_works / oa_openalex_id).
+=============================
+Documents become nodes, linked when they share cited references. Shows the
+current research fronts of a field. Works with any references column
+(text references of Scopus or Web of Science, or OpenAlex ids).
+
+The network is computed by ``orangebib.networks`` and drawn by the shared
+network view (``orangebib.netpanel``), which provides the choice of groups,
+labels, overlay colouring, node selection, image and network export.
 """
 
 import logging
-from typing import Optional, Dict
+from typing import List
 
 import numpy as np
 import pandas as pd
 
 from AnyQt.QtCore import Qt, QThread, pyqtSignal
-from AnyQt.QtWidgets import QLabel, QComboBox, QPushButton, QSpinBox, QGridLayout, QProgressBar
-
-import pyqtgraph as pg
+from AnyQt.QtWidgets import QLabel, QComboBox, QPushButton, QGridLayout, QProgressBar
 
 from Orange.data import Table, Domain, ContinuousVariable, StringVariable
 from Orange.widgets import gui, settings
 from Orange.widgets.widget import OWWidget, Input, Output, Msg
 from Orange.widgets.utils.widgetpreview import WidgetPreview
 
-try:
-    from biblium.addons.references_analysis import build_paper_bibliographic_coupling
-    import networkx as nx
-    HAS_BIBLIUM = True
-except Exception:  # noqa: BLE001
-    HAS_BIBLIUM = False
-    build_paper_bibliographic_coupling = None
-    nx = None
+from orangebib import networks
+from orangebib.netpanel import NetworkPanel
 
 logger = logging.getLogger(__name__)
 
-PALETTE = ["#4a90d9", "#e8743b", "#5aa454", "#c0504d", "#8064a2", "#1aa8a8",
-           "#d9a441", "#9b59b6", "#16a085", "#e74c3c", "#2c3e50", "#f39c12"]
 
-
-def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+def _table_to_df(table):
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
@@ -76,81 +68,87 @@ def _df_to_table(df):
     return Table.from_numpy(domain, X, metas=M)
 
 
-class CouplingWorker(QThread):
+class NetWorker(QThread):
     finished = pyqtSignal(object, str)
 
-    def __init__(self, df, refs_col, id_col, min_shared, top_n):
+    def __init__(self, func):
         super().__init__()
-        self._df = df; self._refs = refs_col; self._id = id_col
-        self._min = min_shared; self._top = top_n
+        self._func = func
 
     def run(self):
         try:
-            G = build_paper_bibliographic_coupling(
-                self._df, refs_col=self._refs, id_col=self._id,
-                min_shared=self._min, top_n=self._top)
-            self.finished.emit(G, "")
+            self.finished.emit(self._func(), "")
         except Exception as exc:  # noqa: BLE001
-            logger.exception("coupling failed")
+            logger.exception("network computation failed")
             self.finished.emit(None, f"{type(exc).__name__}: {exc}")
 
 
 class OWBibCoupling(OWWidget):
-    """Paper-level bibliographic coupling network."""
+    """Document-level bibliographic coupling network."""
 
     name = "Bibliographic Coupling"
-    description = "Network of papers sharing references (needs OpenAlex refs)"
+    description = "Network of documents that share references (research fronts)"
     icon = "icons/bib_coupling.svg"
     priority = 440
-    keywords = ["bibliographic coupling", "references", "network", "shared",
-                "coupling"]
+    keywords = ["bibliographic coupling", "references", "network", "shared", "coupling"]
     category = "Biblium"
 
     class Inputs:
-        data = Input("Data", Table, doc="OpenAlex-enriched bibliographic data")
+        data = Input("Data", Table, doc="Bibliographic data with references")
 
     class Outputs:
-        node_data = Output("Node Data", Table, doc="Papers with degree & community")
-        edge_data = Output("Edge Data", Table, doc="Coupling edges (shared references)")
+        node_data = Output("Node Data", Table, doc="Documents with coupling strength, citations, group and year")
+        edge_data = Output("Edge Data", Table,
+                           doc="Links (From, To, Weight); can be drawn by Plot Bibliometric Network")
+        selected_nodes = Output("Selected Nodes", Table, doc="The nodes selected in the picture")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="The selected documents, with all their columns")
 
     refs_col = settings.Setting("")
-    id_col = settings.Setting("")
-    min_shared = settings.Setting(5)
     top_n = settings.Setting(200)
+    min_shared = settings.Setting(5)
+    # options of the network view
+    net_partition = settings.Setting("Louvain")
+    net_show_labels = settings.Setting(True)
+    net_label_top = settings.Setting(15)
+    net_color_by = settings.Setting("Groups")
+    net_font = settings.Setting(8)
+    net_hide_isolated = settings.Setting(False)
+    net_largest_only = settings.Setting(False)
 
     want_main_area = True
     resizing_enabled = True
 
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
-        no_biblium = Msg("Biblium addons + networkx required.")
-        no_refs = Msg("Need a references column (oa_referenced_works / References)")
-        compute_error = Msg("Computation error: {}")
+        no_refs = Msg("The data have no column with cited references. Export the references "
+                      "from the database, or run OpenAlex Enrichment with 'referenced_works'.")
+        compute_error = Msg("{}")
+
+    class Warning(OWWidget.Warning):
+        too_few = Msg("Too few coupled documents: lower 'Min shared references'")
 
     class Information(OWWidget.Information):
-        built = Msg("{} papers, {} coupling links")
+        built = Msg("{} documents, {} coupling links")
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
-        self._G = None
-        self._pos: Dict = {}
+        self._net = None
 
         box = gui.widgetBox(self.controlArea, "Coupling")
         grid = QGridLayout()
-        grid.addWidget(QLabel("References col:"), 0, 0)
+        grid.addWidget(QLabel("References column:"), 0, 0)
         self.refs_combo = QComboBox()
+        self.refs_combo.setToolTip("Only columns that hold cited references are offered")
         self.refs_combo.currentTextChanged.connect(lambda t: setattr(self, "refs_col", t))
         grid.addWidget(self.refs_combo, 0, 1)
-        grid.addWidget(QLabel("Paper ID col:"), 1, 0)
-        self.id_combo = QComboBox()
-        self.id_combo.currentTextChanged.connect(lambda t: setattr(self, "id_col", t))
-        grid.addWidget(self.id_combo, 1, 1)
         box.layout().addLayout(grid)
-        gui.spin(box, self, "min_shared", 1, 100, label="Min shared refs:", callback=self._rebuild)
-        gui.spin(box, self, "top_n", 20, 1000, label="Top N papers:", callback=self._rebuild)
+        gui.spin(box, self, "top_n", 20, 2000, label="Top N documents:", callback=self._rebuild)
+        gui.spin(box, self, "min_shared", 1, 100, label="Min shared references:", callback=self._rebuild)
 
         self.run_btn = QPushButton("Build")
         self.run_btn.setMinimumHeight(34)
@@ -160,146 +158,102 @@ class OWBibCoupling(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+
+        self.panel = NetworkPanel(self, self.controlArea.layout(), self.mainArea.layout(),
+                                  on_selection=self._on_selection, default_name="bibliographic_coupling")
         self.controlArea.layout().addStretch(1)
-
-        self.graph = pg.PlotWidget(background="w")
-        self.graph.hideAxis("bottom"); self.graph.hideAxis("left")
-        self.graph.setAspectLocked(True)
-        self._scatter = pg.ScatterPlotItem(hoverable=True)
-        self._tip = pg.TextItem(color="k", fill=pg.mkBrush(255, 255, 220, 230), anchor=(0, 1))
-        self._tip.setZValue(100); self._tip.hide()
-        self.graph.scene().sigMouseMoved.connect(self._hover)
-        self.mainArea.layout().addWidget(self.graph)
-
-        if not HAS_BIBLIUM:
-            self.Error.no_biblium()
-            self.run_btn.setEnabled(False)
 
     @Inputs.data
     def set_data(self, data):
-        self.Error.clear(); self.Information.clear()
-        if not HAS_BIBLIUM:
-            self.Error.no_biblium()
+        self.Error.clear(); self.Warning.clear(); self.Information.clear()
         self._data = data
         self._df = _table_to_df(data) if data is not None else None
-        cols = list(self._df.columns) if self._df is not None else []
-        self._fill(self.refs_combo, ["oa_referenced_works", "referenced_works", "References", "Cited References", "CR"], cols, self.refs_col)
-        self._fill(self.id_combo, ["oa_openalex_id", "OpenAlex ID", "DOI", "unique-id"], cols, self.id_col)
+        self._net = None
+        self.panel.clear()
+        cols = networks.reference_columns(self._df.columns) if self._df is not None else []
+        self.refs_combo.blockSignals(True)
+        self.refs_combo.clear()
+        self.refs_combo.addItems(cols)
+        if self.refs_col in cols:
+            self.refs_combo.setCurrentText(self.refs_col)
+        elif cols:
+            self.refs_col = cols[0]
+        self.refs_combo.blockSignals(False)
+        self._send(None)
         if data is None:
             self.Error.no_data()
-
-    @staticmethod
-    def _fill(combo, prefer, cols, current):
-        ordered = [c for c in prefer if c in cols] + [c for c in cols if c not in prefer]
-        combo.blockSignals(True); combo.clear(); combo.addItems(ordered)
-        if current in ordered:
-            combo.setCurrentText(current)
-        combo.blockSignals(False)
+        elif not cols:
+            self.Error.no_refs()
 
     def _rebuild(self):
-        self.Error.clear(); self.Information.clear()
-        if not HAS_BIBLIUM:
-            self.Error.no_biblium(); return
+        self.Error.clear(); self.Warning.clear(); self.Information.clear()
         if self._df is None or self._df.empty:
             self.Error.no_data(); return
         refs = self.refs_combo.currentText()
         if not refs or refs not in self._df.columns:
             self.Error.no_refs(); return
+        if self._worker is not None and self._worker.isRunning():
+            return
         self.run_btn.setEnabled(False)
         self.progress_bar.setVisible(True); self.progress_bar.setRange(0, 0)
-        self.status_label.setText("Building coupling network...")
-        self._worker = CouplingWorker(self._df, refs, self.id_combo.currentText(),
-                                      self.min_shared, self.top_n)
+        self.status_label.setText("Computing…")
+        df, top_n, thr = self._df, self.top_n, self.min_shared
+        self._worker = NetWorker(lambda: networks.coupling_network(df, refs, top_n, thr))
         self._worker.finished.connect(self._on_finished, Qt.QueuedConnection)
         self._worker.start()
 
-    def _on_finished(self, G, error):
+    def _on_finished(self, net, error):
         self.run_btn.setEnabled(True)
         self.progress_bar.setVisible(False); self.progress_bar.setRange(0, 100)
-        if error or G is None:
+        if error or net is None:
             self.status_label.setText("Failed")
             self.Error.compute_error(error or "unknown error")
+            self._send(None)
             return
-        if G.number_of_nodes() < 2:
-            self.status_label.setText("Too few coupled papers")
-            self.graph.clear()
+        if len(net["names"]) < 2 or not net["edges"]:
+            self.status_label.setText("")
+            self.Warning.too_few()
+            self.panel.clear()
+            self._send(None)
             return
-        self._G = G
-        try:
-            pos = nx.spring_layout(G, weight="weight", seed=42,
-                                   k=1.3 / (G.number_of_nodes() ** 0.5))
-        except Exception:  # noqa: BLE001
-            pos = nx.circular_layout(G)
-        self._pos = {n: (float(p[0]), float(p[1])) for n, p in pos.items()}
-        comm = {n: 0 for n in G.nodes()}
-        try:
-            from networkx.algorithms.community import louvain_communities
-            for cid, c in enumerate(louvain_communities(G, weight="weight", seed=42)):
-                for n in c:
-                    comm[n] = cid
-        except Exception:  # noqa: BLE001
-            pass
-        self._comm = comm
-        self._render()
-        self.status_label.setText(f"Done — {G.number_of_nodes()} papers")
-        self.Information.built(G.number_of_nodes(), G.number_of_edges())
-        self._send_outputs()
+        self._net = net
+        self.panel.set_network(net["names"], net["sizes"], net["edges"], attrs=net["attrs"],
+                               tips=net["tips"], size_name="coupling strength")
+        self.status_label.setText(f"{len(net['names'])} nodes, {len(net['edges'])} links")
+        self.Information.built(len(net["names"]), len(net["edges"]))
+        self._send(net)
 
-    def _render(self):
-        G = self._G
-        self.graph.clear()
-        xs, ys = [], []
-        for u, v in G.edges():
-            x0, y0 = self._pos[u]; x1, y1 = self._pos[v]
-            xs.extend([x0, x1, np.nan]); ys.extend([y0, y1, np.nan])
-        if xs:
-            self.graph.addItem(pg.PlotCurveItem(
-                x=np.array(xs), y=np.array(ys),
-                pen=pg.mkPen((170, 170, 170, 100), width=1), connect="finite"))
-        self._node_ids = list(G.nodes())
-        deg = dict(G.degree(weight="weight"))
-        dmax = max(deg.values()) if deg else 1
-        spots = []
-        for i, n in enumerate(self._node_ids):
-            spots.append({"pos": self._pos[n], "data": i,
-                          "size": 7 + 22 * (deg[n] / dmax if dmax else 0),
-                          "brush": pg.mkBrush(PALETTE[self._comm[n] % len(PALETTE)]),
-                          "pen": pg.mkPen("w", width=0.5)})
-        self._scatter.setData(spots)
-        self.graph.addItem(self._scatter)
-        self.graph.addItem(self._tip)
-        self.graph.getViewBox().autoRange()
+    # ------------------------------------------------------------- outputs
+    def _node_frame(self, rows=None):
+        cols = self.panel.node_table()
+        frame = pd.DataFrame(cols)
+        return frame.iloc[rows] if rows is not None else frame
 
-    def _hover(self, p):
-        if self._G is None:
+    def _send(self, net):
+        if net is None:
+            self.Outputs.node_data.send(None)
+            self.Outputs.edge_data.send(None)
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
             return
-        vb = self.graph.getPlotItem().vb
-        if not self.graph.sceneBoundingRect().contains(p):
-            self._tip.hide(); return
-        pts = self._scatter.pointsAt(vb.mapSceneToView(p))
-        if len(pts):
-            n = self._node_ids[pts[0].data()]
-            title = self._G.nodes[n].get("title", str(n))
-            mp = vb.mapSceneToView(p)
-            self._tip.setText(str(title)[:80]); self._tip.setPos(mp.x(), mp.y()); self._tip.show()
-        else:
-            self._tip.hide()
+        self.Outputs.node_data.send(_df_to_table(self._node_frame()))
+        names = net["names"]
+        edges = pd.DataFrame([{"From": names[i], "To": names[j], "Weight": w}
+                              for i, j, w in net["edges"]])
+        self.Outputs.edge_data.send(_df_to_table(edges))
+        self._on_selection(sorted(self.panel.selected))
 
-    def _send_outputs(self):
-        G = self._G
-        deg = dict(G.degree(weight="weight"))
-        nd = pd.DataFrame([{
-            "Paper": self._G.nodes[n].get("title", str(n)),
-            "Citations": self._G.nodes[n].get("citations", 0),
-            "CouplingDegree": deg[n], "Community": self._comm[n],
-        } for n in G.nodes()])
-        ed = pd.DataFrame([{
-            "Source": str(self._G.nodes[u].get("title", u))[:60],
-            "Target": str(self._G.nodes[v].get("title", v))[:60],
-            "SharedRefs": d.get("weight", 1),
-        } for u, v, d in G.edges(data=True)])
-        self.Outputs.node_data.send(_df_to_table(nd))
-        self.Outputs.edge_data.send(_df_to_table(ed))
+    def _on_selection(self, nodes: List[int]):
+        if self._net is None or not nodes:
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
+            return
+        # groups may have changed (another method chosen): refresh the node table too
+        self.Outputs.node_data.send(_df_to_table(self._node_frame()))
+        self.Outputs.selected_nodes.send(_df_to_table(self._node_frame(nodes)))
+        rows = sorted({r for n in nodes for r in self._net["rows"][n]})
+        ok = self._data is not None and rows and max(rows) < len(self._data)
+        self.Outputs.selected_documents.send(self._data[rows] if ok else None)
 
     def onDeleteWidget(self):
         if self._worker is not None and self._worker.isRunning():

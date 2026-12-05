@@ -24,5 +24,6 @@ spike — for one paper or many at once. Selecting curves outputs those papers.
 ## Controls
 - **Normalize trajectories (0-1)** — scale each curve to compare shapes regardless of magnitude.
 - **Single Paper** — focus on one selected paper's curve.
+- The paper chosen under *Single paper* is marked in every view: a line in the histograms and the year chart, a ring in the scatter plot and a thick curve among the trajectories.
 
 **Actions:** `Export Selected`, `Clear Selection`.

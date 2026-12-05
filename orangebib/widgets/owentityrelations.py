@@ -260,6 +260,8 @@ class OWEntityRelations(OWWidget):
     viz_type_idx = Setting(0)
     min_abs_residual = Setting(0.0)
     min_edge_weight = Setting(1)
+    biplot_labels = Setting(0)        # labels per kind in the CA biplot; 0 = all
+    biplot_font = Setting(8)
     splitter_state = Setting(b"")
 
     want_main_area = True
@@ -286,6 +288,7 @@ class OWEntityRelations(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
 
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -440,6 +443,36 @@ class OWEntityRelations(OWWidget):
         e_row.addWidget(self.min_edge_spin)
         e_row.addStretch()
         self._disp_content.layout().addLayout(e_row)
+
+        # Labels in the CA biplot
+        l_row = QHBoxLayout()
+        l_row.addWidget(QLabel("Biplot labels:"))
+        self.biplot_labels_spin = QSpinBox()
+        self.biplot_labels_spin.setRange(0, 500)
+        self.biplot_labels_spin.setSpecialValueText("all")
+        self.biplot_labels_spin.setToolTip(
+            "How many row entities and how many column entities are labelled in the CA\n"
+            "biplot, the most frequent first. 'all' labels every point; selected points\n"
+            "are always labelled.")
+        self.biplot_labels_spin.setValue(self.biplot_labels)
+        self.biplot_labels_spin.valueChanged.connect(
+            lambda v: (setattr(self, "biplot_labels", v), self._update_visualization()))
+        l_row.addWidget(self.biplot_labels_spin)
+        l_row.addWidget(QLabel("size:"))
+        self.biplot_font_spin = QSpinBox()
+        self.biplot_font_spin.setRange(5, 20)
+        self.biplot_font_spin.setValue(self.biplot_font)
+        self.biplot_font_spin.valueChanged.connect(
+            lambda v: (setattr(self, "biplot_font", v), self._update_visualization()))
+        l_row.addWidget(self.biplot_font_spin)
+        l_row.addStretch()
+        self._disp_content.layout().addLayout(l_row)
+        sel_hint = QLabel(
+            "Click a point, a cell or a bar in the picture to select an entity (Ctrl+click "
+            "for several); the documents that contain it go to 'Selected Documents'.")
+        sel_hint.setWordWrap(True)
+        sel_hint.setStyleSheet("color: #555;")
+        self.controlArea.layout().addWidget(sel_hint)
 
         # ── Buttons ──
         bl = QVBoxLayout()
@@ -1185,20 +1218,28 @@ class OWEntityRelations(OWWidget):
         cx, cy = cf["Dim 1"].astype(float).values, cf["Dim 2"].astype(float).values
 
         # Row entities (circles)
-        ax.scatter(rx, ry, s=80, c="#2563eb", alpha=.7, edgecolors="#1e40af",
+        limit = int(self.biplot_labels) or 10 ** 6
+        font = int(self.biplot_font)
+        r_colors = ["#f59e0b" if i in self._selected_rows else "#2563eb" for i in range(len(rf))]
+        ax.scatter(rx, ry, s=80, c=r_colors, alpha=.7, edgecolors="#1e40af",
                    lw=1, zorder=5, label=self._row_label)
-        for i in range(min(len(rf), 15)):
-            ax.annotate(rf.iloc[i]["Entity"], (rx[i], ry[i]), xytext=(4, 4),
-                        textcoords="offset points", fontsize=7, color="#1e40af",
-                        alpha=.85)
+        for i in range(len(rf)):
+            if i < limit or i in self._selected_rows:
+                ax.annotate(str(rf.iloc[i]["Entity"])[:40], (rx[i], ry[i]), xytext=(4, 4),
+                            textcoords="offset points", fontsize=font, color="#1e40af",
+                            alpha=.9, annotation_clip=False)
 
         # Column entities (squares)
-        ax.scatter(cx, cy, s=100, c="#dc2626", marker="s", alpha=.7,
+        c_colors = ["#f59e0b" if j in self._selected_cols else "#dc2626" for j in range(len(cf))]
+        ax.scatter(cx, cy, s=100, c=c_colors, marker="s", alpha=.7,
                    edgecolors="#991b1b", lw=1, zorder=5, label=self._col_label)
-        for j in range(min(len(cf), 15)):
-            ax.annotate(cf.iloc[j]["Entity"], (cx[j], cy[j]), xytext=(4, 4),
-                        textcoords="offset points", fontsize=7, color="#991b1b",
-                        alpha=.85)
+        for j in range(len(cf)):
+            if j < limit or j in self._selected_cols:
+                ax.annotate(str(cf.iloc[j]["Entity"])[:40], (cx[j], cy[j]), xytext=(4, 4),
+                            textcoords="offset points", fontsize=font, color="#991b1b",
+                            alpha=.9, annotation_clip=False)
+        # room for the labels of the outermost points
+        ax.margins(0.12)
 
         ax.axhline(0, color="#e2e8f0", lw=.8, zorder=0)
         ax.axvline(0, color="#e2e8f0", lw=.8, zorder=0)

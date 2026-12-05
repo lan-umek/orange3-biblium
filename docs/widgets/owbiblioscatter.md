@@ -17,13 +17,19 @@ chart**, a **scatter** (x/y/size/colour/label with robust optional log axes),
 and a **linear projection** (PCA of several indicators onto 2-D). Clicking a
 bar or point selects entities and sends them onward.
 
+The plot opens as a scatter plot (documents × citations, size by h-index, colour by average year), with a legend for colour and size; hovering shows the statistics in use.
+
+To get the **documents behind the selected entities**, draw a second link into the widget, from the widget that holds the documents (Bibliographic Data, Data Filter …) to the input *Documents*. The documents of the selected entities then come out on *Selected Documents*.
+
 ## Inputs
 
 - **Statistics** (`Table`) — entity-statistics table (from **Bibliometric Statistics**).
+- **Documents** (`Table`) — Optional: the documents the statistics were computed from; needed for the output 'Selected Documents'.
 
 ## Outputs
 
 - **Selected** (`Table`) — the entities you click.
+- **Selected Documents** (`Table`) — Documents of the selected entities (needs the input 'Documents').
 
 ## Controls
 
@@ -41,5 +47,5 @@ bar or point selects entities and sends them onward.
 
 ## Tips
 
-- Default view is a bar chart ranked by citations — readable immediately;
-  switch to scatter for the classic documents-vs-citations bubble map.
+- The default view is the scatter plot of documents against citations; switch
+  to the bar chart for a plain ranking.

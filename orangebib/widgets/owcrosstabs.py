@@ -135,6 +135,7 @@ class OWCrosstabs(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._result = None
@@ -158,6 +159,19 @@ class OWCrosstabs(OWWidget):
         self.col_combo = QComboBox()
         self.col_combo.currentTextChanged.connect(self._on_col_changed)
         grid.addWidget(self.col_combo, 1, 1)
+
+        # room for whole variable names; the full name also shows on hover
+        for combo in (self.row_combo, self.col_combo):
+            combo.setMinimumWidth(240)
+            combo.setMinimumContentsLength(28)
+            combo.currentTextChanged.connect(combo.setToolTip)
+            # the names in the lists at the size of the rest of the window
+            from AnyQt.QtWidgets import QApplication
+            font = QApplication.font()
+            font.setPointSize(max(font.pointSize(), 10))
+            combo.setFont(font)
+            combo.view().setFont(font)
+            combo.setStyleSheet("QComboBox { font-size: %dpt; }" % font.pointSize())
 
         grid.addWidget(QLabel("Alpha:"), 2, 0)
         self.alpha_spin = QDoubleSpinBox()
@@ -316,6 +330,14 @@ class OWCrosstabs(OWWidget):
         self.matrix_table.setRowCount(len(m))
         self.matrix_table.setHorizontalHeaderLabels([str(c) for c in cols])
         self.matrix_table.setVerticalHeaderLabels([str(i) for i in m.index])
+        for header in (self.matrix_table.horizontalHeader(), self.matrix_table.verticalHeader()):
+            font = header.font()
+            font.setBold(True)
+            font.setPointSize(max(font.pointSize(), 10))
+            header.setFont(font)
+        row_name, col_name = self.row_combo.currentText(), self.col_combo.currentText()
+        if row_name and col_name:
+            self.matrix_table.setToolTip(f"Rows: {row_name}\nColumns: {col_name}")
         for r in range(len(m)):
             for c in range(len(cols)):
                 v = m.iloc[r, c]

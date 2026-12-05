@@ -198,6 +198,7 @@ class OWSemanticScholar(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -231,6 +232,12 @@ class OWSemanticScholar(OWWidget):
 
         self.summary_label = QLabel("No data"); self.summary_label.setWordWrap(True)
         self.mainArea.layout().addWidget(self.summary_label)
+        from AnyQt.QtWidgets import QTableWidget
+        prev = gui.widgetBox(self.mainArea, "Enriched columns (preview)")
+        self.preview_table = QTableWidget()
+        self.preview_table.setMinimumHeight(320)
+        self.preview_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        prev.layout().addWidget(self.preview_table)
 
         if not HAS_REQUESTS:
             self.Error.no_requests()
@@ -291,9 +298,39 @@ class OWSemanticScholar(OWWidget):
         self.summary_label.setText(
             f"Matched <b>{matched}</b> of {n} DOIs on Semantic Scholar. "
             f"Added s2_ columns (citations, influential, fields, TLDR, OA PDF).")
+        self._fill_preview(out)
         self.status_label.setText(f"Done — {matched}/{n} matched")
         self.Information.done(matched, n)
         self.Outputs.data.send(_df_to_table(out))
+
+    def _fill_preview(self, df, max_rows: int = 500):
+        """The DOI, the title and the columns added by Semantic Scholar."""
+        from AnyQt.QtWidgets import QTableWidgetItem
+        doi = self.doi_combo.currentText()
+        title = next((c for c in ("Title", "TI", "Document Title") if c in df.columns), None)
+        cols = [c for c in (doi, title) if c and c in df.columns]
+        cols += [c for c in df.columns if str(c).startswith("s2_")]
+        show = df[cols].head(max_rows)
+        t = self.preview_table
+        t.clear()
+        t.setColumnCount(len(cols)); t.setRowCount(len(show))
+        t.setHorizontalHeaderLabels([str(c) for c in cols])
+        for r in range(len(show)):
+            for c in range(len(cols)):
+                v = show.iloc[r, c]
+                if v is None or (isinstance(v, float) and v != v):
+                    text = ""
+                elif isinstance(v, float) and v == int(v):
+                    text = str(int(v))
+                else:
+                    text = str(v)
+                item = QTableWidgetItem(text[:300])
+                item.setToolTip(text)
+                t.setItem(r, c, item)
+        t.resizeColumnsToContents()
+        for c in range(len(cols)):
+            if t.columnWidth(c) > 360:
+                t.setColumnWidth(c, 360)
 
     def onDeleteWidget(self):
         if self._worker is not None and self._worker.isRunning():

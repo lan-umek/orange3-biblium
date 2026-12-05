@@ -135,11 +135,23 @@ class OWGeographic(OWWidget):
     class Outputs:
         countries = Output("Countries", Table, doc="Per-country metrics (+ Latitude/Longitude)")
         selected = Output("Selected Documents", Table, doc="Documents from the selected countries")
+        regions = Output("Regions", Table, doc="The same metrics summed by world region")
+        pairs = Output("Country Collaboration", Table,
+                       doc="Pairs of countries and the number of documents they share")
 
     aff_col = settings.Setting("")
     country_col = settings.Setting(_NONE)
     citations_col = settings.Setting("")
     year_col = settings.Setting("")
+    # not "view" or "metric": the latter is a method of every Qt widget
+    geo_view = settings.Setting("Top countries")
+    geo_metric = settings.Setting("Documents")
+    top_n = settings.Setting(15)
+
+    VIEWS = ["Top countries", "Single- vs multi-country publications",
+             "Regions", "Bubble map"]
+    METRICS = ["Documents", "Citations", "Mean citations", "H-index",
+               "Intl collab rate", "Authors"]
 
     want_main_area = True
     resizing_enabled = True
@@ -154,6 +166,7 @@ class OWGeographic(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -174,6 +187,32 @@ class OWGeographic(OWWidget):
         grid.addWidget(self.cit_combo, 2, 1)
         box.layout().addLayout(grid)
 
+        vbox = gui.widgetBox(self.controlArea, "Picture")
+        vgrid = QGridLayout()
+        vgrid.addWidget(QLabel("View:"), 0, 0)
+        self.view_combo = QComboBox(); self.view_combo.addItems(self.VIEWS)
+        self.view_combo.setCurrentText(self.geo_view)
+        self.view_combo.setToolTip(
+            "Top countries: bars of the chosen metric.\n"
+            "Single- vs multi-country publications: for each country, documents written\n"
+            "within the country (SCP) and with other countries (MCP); needs a country column.\n"
+            "Regions: the metric summed by world region.\n"
+            "Bubble map: countries at their coordinates, bubble size = metric.")
+        self.view_combo.currentTextChanged.connect(self._on_view_changed)
+        vgrid.addWidget(self.view_combo, 0, 1)
+        vgrid.addWidget(QLabel("Metric:"), 1, 0)
+        self.metric_combo = QComboBox(); self.metric_combo.addItems(self.METRICS)
+        self.metric_combo.setCurrentText(self.geo_metric)
+        self.metric_combo.currentTextChanged.connect(self._on_view_changed)
+        vgrid.addWidget(self.metric_combo, 1, 1)
+        vgrid.addWidget(QLabel("Countries shown:"), 2, 0)
+        from AnyQt.QtWidgets import QSpinBox
+        self.top_spin = QSpinBox(); self.top_spin.setRange(5, 100)
+        self.top_spin.setValue(self.top_n)
+        self.top_spin.valueChanged.connect(self._on_view_changed)
+        vgrid.addWidget(self.top_spin, 2, 1)
+        vbox.layout().addLayout(vgrid)
+
         self.run_btn = QPushButton("Analyze")
         self.run_btn.setMinimumHeight(34)
         self.run_btn.clicked.connect(self._compute)
@@ -186,6 +225,8 @@ class OWGeographic(OWWidget):
                       "Orange3-Geo <b>Map</b> widget for a world map.</small>")
         hint.setWordWrap(True)
         self.controlArea.layout().addWidget(hint)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, lambda: self.graph, "geographic_analysis")
         self.controlArea.layout().addStretch(1)
 
         self.summary_label = QLabel("No data"); self.summary_label.setWordWrap(True)
@@ -215,6 +256,13 @@ class OWGeographic(OWWidget):
         self._fill(self.cit_combo, [c for c in ["Cited by", "Times Cited", "cited_by_count", "oa_cited_by_count", "TC"] if c in cols] + cols, self.citations_col)
         if data is None:
             self.Error.no_data()
+
+    def _on_view_changed(self, *_):
+        self.geo_view = self.view_combo.currentText()
+        self.geo_metric = self.metric_combo.currentText()
+        self.top_n = self.top_spin.value()
+        if self._out is not None:
+            self._render(self._out)
 
     @staticmethod
     def _fill(combo, items, current):
@@ -266,6 +314,26 @@ class OWGeographic(OWWidget):
                       for _, r in out.head(5).iterrows()))
         self._out = out.reset_index(drop=True)
         self._selected_countries = set()
+        self._collab = None
+        regions = pairs = None
+        try:
+            sums = [c for c in ("Documents", "Authors", "Citations") if c in out.columns]
+            if "Region" in out.columns and sums:
+                regions = (out.assign(Region=out["Region"].replace("", "Unknown").fillna("Unknown"))
+                           .groupby("Region")[sums].sum().reset_index())
+                regions["Countries"] = (out.groupby(out["Region"].replace("", "Unknown")
+                                                    .fillna("Unknown")).size()
+                                        .reindex(regions["Region"]).to_numpy())
+                regions = regions.sort_values("Documents", ascending=False).reset_index(drop=True)
+            col = self.country_combo.currentText()
+            if col not in (None, "", _NONE) and col in self._df.columns:
+                from orangebib.counting import country_collaboration
+                self._collab, pairs = country_collaboration(self._df[col])
+        except Exception:  # noqa: BLE001  (extras must not hide the main result)
+            logger.exception("regions or country collaboration failed")
+        self._regions = regions
+        self.Outputs.regions.send(_df_to_table(regions))
+        self.Outputs.pairs.send(_df_to_table(pairs))
         self._render(out)
         self.status_label.setText(f"Done — {len(out)} countries")
         self.Information.done(len(out))
@@ -274,22 +342,114 @@ class OWGeographic(OWWidget):
 
     def _render(self, out):
         self.graph.clear()
-        top = out.head(15).reset_index(drop=True)
-        self._top_countries = [str(top.iloc[i]["Country"]) for i in range(len(top))]
-        ys = list(range(len(top)))
-        brushes = [pg.mkBrush("#e67e22") if self._top_countries[i] in self._selected_countries
-                   else pg.mkBrush("#4a90d9") for i in ys]
-        bar = pg.BarGraphItem(x0=0, y=ys, height=0.6,
-                              width=list(top["Documents"].astype(float)),
-                              brushes=brushes)
-        self.graph.addItem(bar)
-        self.graph.getAxis("left").setTicks(
-            [[(i, self._top_countries[i]) for i in ys]])
-        self.graph.setYRange(-1, len(top))
+        self.graph.getAxis("left").setTicks(None)
+        self.graph.getViewBox().invertY(False)
+        self.graph.enableAutoRange()
+        self._top_countries = []
+        view = self.geo_view
+        metric = self.geo_metric if self.geo_metric in out.columns else "Documents"
+        n = int(self.top_n)
+        if view == "Bubble map":
+            self._render_map(out, metric)
+            return
+        if view == "Regions":
+            regions = getattr(self, "_regions", None)
+            if regions is None or regions.empty:
+                self.graph.setTitle("No region information for these countries")
+                return
+            m = metric if metric in regions.columns else "Documents"
+            names = [str(v) for v in regions["Region"]]
+            self._bars(names, [(list(regions[m].astype(float)), "#4a90d9", m)], m, select=False)
+            return
+        if view.startswith("Single"):
+            collab = getattr(self, "_collab", None)
+            if collab is None or collab.empty:
+                self.graph.setTitle("Choose a country column (not 'parse from affiliations') "
+                                    "to see single- and multi-country publications")
+                return
+            top = collab.head(n)
+            names = [str(v) for v in top["Country"]]
+            self._bars(names, [(list(top["SCP"].astype(float)), "#4a90d9", "SCP (one country)"),
+                               (list(top["MCP"].astype(float)), "#e67e22", "MCP (several countries)")],
+                       "Documents", select=True)
+            return
+        top = out.sort_values(metric, ascending=False).head(n).reset_index(drop=True)
+        names = [str(v) for v in top["Country"]]
+        self._bars(names, [(list(top[metric].astype(float)), "#4a90d9", metric)], metric, select=True)
+
+    def _bars(self, names, series, axis_label, select):
+        """Horizontal bars, stacked when several series are given."""
+        self.graph.setTitle(None)
+        ys = list(range(len(names)))
+        left = [0.0] * len(names)
+        legend = self.graph.getPlotItem().legend
+        if legend is not None:
+            legend.clear()
+        elif len(series) > 1:
+            legend = self.graph.addLegend(offset=(-10, -10))
+        for values, color, label in series:
+            brushes = [pg.mkBrush("#111827") if (select and names[i] in self._selected_countries
+                                                 and len(series) == 1)
+                       else pg.mkBrush(color) for i in ys]
+            bar = pg.BarGraphItem(x0=list(left), y=ys, height=0.6, width=values, brushes=brushes)
+            self.graph.addItem(bar)
+            if len(series) > 1 and legend is not None:
+                sample = pg.PlotDataItem(pen=pg.mkPen(color, width=8))
+                legend.addItem(sample, label)
+            left = [a + b for a, b in zip(left, values)]
+        self._top_countries = names if select else []
+        self.graph.getAxis("left").setTicks([[(i, names[i]) for i in ys]])
+        self.graph.setLabel("bottom", axis_label)
+        self.graph.setYRange(-1, len(names))
         self.graph.getViewBox().invertY(True)  # largest on top
 
+    def _render_map(self, out, metric):
+        """Countries at their coordinates; bubble area follows the metric."""
+        legend = self.graph.getPlotItem().legend
+        if legend is not None:
+            legend.clear()
+        part = out.dropna(subset=["Latitude", "Longitude"])
+        if part.empty:
+            self.graph.setTitle("No coordinates for these countries")
+            return
+        self.graph.setTitle(None)
+        values = part[metric].astype(float).to_numpy()
+        top = float(np.nanmax(values)) if len(values) and np.nanmax(values) > 0 else 1.0
+        sizes = 6 + 44 * np.sqrt(np.clip(values, 0, None) / top)
+        names = [str(v) for v in part["Country"]]
+        brushes = [pg.mkBrush(230, 126, 34, 200) if nm in self._selected_countries
+                   else pg.mkBrush(74, 144, 217, 150) for nm in names]
+        scatter = pg.ScatterPlotItem(
+            x=part["Longitude"].astype(float).to_numpy(),
+            y=part["Latitude"].astype(float).to_numpy(),
+            size=sizes, brush=brushes, pen=pg.mkPen("#1f2937", width=1),
+            data=names, hoverable=True,
+            tip=lambda x, y, data: f"{data}")
+        scatter.sigClicked.connect(self._on_bubble_clicked)
+        self.graph.addItem(scatter)
+        order = np.argsort(-values)[:int(self.top_n)]
+        for i in order:
+            text = pg.TextItem(f"{names[i]} ({values[i]:g})", color="#111827", anchor=(0.5, 1.2))
+            text.setPos(float(part["Longitude"].iloc[i]), float(part["Latitude"].iloc[i]))
+            self.graph.addItem(text)
+        self.graph.setLabel("bottom", f"Longitude  ·  bubble size = {metric}")
+        self.graph.setXRange(-180, 180); self.graph.setYRange(-60, 85)
+
+    def _on_bubble_clicked(self, _scatter, points, *_):
+        if not len(points):
+            return
+        c = str(points[0].data())
+        ctrl = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
+        if ctrl:
+            self._selected_countries.symmetric_difference_update({c})
+        else:
+            self._selected_countries = set() if self._selected_countries == {c} else {c}
+        from AnyQt.QtCore import QTimer          # redraw after the click has been handled
+        QTimer.singleShot(0, lambda: self._render(self._out))
+        self._send_selected()
+
     def _on_bar_clicked(self, ev):
-        if not getattr(self, "_top_countries", None):
+        if not getattr(self, "_top_countries", None) or self.geo_view == "Bubble map":
             return
         vb = self.graph.getPlotItem().vb
         p = vb.mapSceneToView(ev.scenePos())

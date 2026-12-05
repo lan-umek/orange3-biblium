@@ -131,6 +131,8 @@ class OWComparative(OWWidget):
 
     class Outputs:
         comparison = Output("Comparison", Table, doc="Metrics by group")
+        tests = Output("Tests", Table,
+                       doc="Kruskal-Wallis test of each numeric column across the groups")
 
     group_col = settings.Setting("")
     top_n = settings.Setting(10)
@@ -148,6 +150,7 @@ class OWComparative(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -174,9 +177,22 @@ class OWComparative(OWWidget):
         self.controlArea.layout().addWidget(self.status_label)
         self.controlArea.layout().addStretch(1)
 
-        b = gui.widgetBox(self.mainArea, "Comparison")
+        from AnyQt.QtWidgets import QTabWidget, QWidget, QVBoxLayout
+        self.result_tabs = QTabWidget()
+        self.mainArea.layout().addWidget(self.result_tabs)
         self.table = QTableWidget()
-        b.layout().addWidget(self.table)
+        self.result_tabs.addTab(self.table, "Comparison")
+        tests_page = QWidget()
+        tests_layout = QVBoxLayout(tests_page)
+        self.tests_note = QLabel(
+            "Kruskal-Wallis test of every numeric column across the compared groups. "
+            "p-adjusted: Benjamini-Hochberg correction over all tested variables. "
+            "Epsilon squared: effect size (about 0.01 small, 0.06 medium, 0.14 large).")
+        self.tests_note.setWordWrap(True)
+        tests_layout.addWidget(self.tests_note)
+        self.tests_table = QTableWidget()
+        tests_layout.addWidget(self.tests_table)
+        self.result_tabs.addTab(tests_page, "Statistical tests")
 
         if not HAS_BIBLIUM:
             self.Error.no_biblium()
@@ -219,7 +235,16 @@ class OWComparative(OWWidget):
         self.run_btn.setEnabled(False)
         self.progress_bar.setVisible(True); self.progress_bar.setRange(0, 0)
         self.status_label.setText("Comparing groups...")
-        self._worker = CompWorker(self._df, g, self.top_n)
+        # documents without a value in the grouping column would form a
+        # group with an empty name; leave them out and say how many
+        from orangebib.counting import is_placeholder
+        keep = ~self._df[g].map(is_placeholder)
+        work = self._df[keep]
+        if work.empty:
+            self.run_btn.setEnabled(True); self.progress_bar.setVisible(False)
+            self.Error.compute_error(f"Column '{g}' is empty"); return
+        self._n_dropped = int((~keep).sum())
+        self._worker = CompWorker(work, g, self.top_n)
         self._worker.finished.connect(self._on_finished, Qt.QueuedConnection)
         self._worker.start()
 
@@ -230,11 +255,57 @@ class OWComparative(OWWidget):
             self.status_label.setText("Failed")
             self.Error.compute_error(error or "no comparison produced")
             self.Outputs.comparison.send(None)
+            self.Outputs.tests.send(None)
             return
         self._fill_table(out)
-        self.status_label.setText(f"Done — {len(out)} groups")
+        self._run_tests(out)
+        dropped = getattr(self, "_n_dropped", 0)
+        self.status_label.setText(
+            f"Done — {len(out)} groups"
+            + (f"; {dropped} documents without a value in the grouping column were left out"
+               if dropped else ""))
         self.Information.done(len(out))
         self.Outputs.comparison.send(_df_to_table(out))
+
+    def _run_tests(self, out):
+        """Tests of the numeric columns across the groups of the comparison."""
+        tests = None
+        try:
+            from orangebib.counting import group_tests
+            g = self.group_combo.currentText()
+            groups = [str(v) for v in out["Group"]] if "Group" in out.columns else None
+            tests = group_tests(self._df, g, groups=groups)
+            overlap = tests.attrs.get("overlapping_documents", 0)
+            base = self.tests_note.text().split(" Note:")[0]
+            self.tests_note.setText(
+                base + (f" Note: {overlap} documents belong to several groups and count in each, "
+                        "so the groups are not independent; read the p-values as indicative."
+                        if overlap else ""))
+        except Exception:  # noqa: BLE001
+            logger.exception("group tests failed")
+        t = self.tests_table
+        t.clear()
+        if tests is None or tests.empty:
+            t.setRowCount(0); t.setColumnCount(0)
+            self.Outputs.tests.send(None)
+            return
+        t.setColumnCount(len(tests.columns)); t.setRowCount(len(tests))
+        t.setHorizontalHeaderLabels([str(c) for c in tests.columns])
+        for r in range(len(tests)):
+            for c, col in enumerate(tests.columns):
+                v = tests.iloc[r, c]
+                if isinstance(v, float):
+                    if v != v:
+                        txt = ""
+                    elif col.startswith("p-"):
+                        txt = "< 0.001" if v < 0.001 else f"{v:.4f}"
+                    else:
+                        txt = f"{v:g}"
+                else:
+                    txt = str(v)
+                t.setItem(r, c, QTableWidgetItem(txt))
+        t.resizeColumnsToContents()
+        self.Outputs.tests.send(_df_to_table(tests))
 
     def _fill_table(self, df):
         self.table.clear()

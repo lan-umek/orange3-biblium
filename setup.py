@@ -9,7 +9,7 @@ Bibliometric analysis add-on for Orange data mining suite.
 from setuptools import setup, find_packages
 
 NAME = "Orange3-Biblium"
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 DESCRIPTION = "Bibliometric analysis widgets for Orange (powered by Biblium 2.19+)"
 LONG_DESCRIPTION = """
 Orange3-Biblium (OrangeBib) provides widgets for bibliometric and scientometric

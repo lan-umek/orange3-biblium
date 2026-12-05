@@ -18,6 +18,8 @@ layouts, Louvain (and other) community colouring, node sizing, curved edges,
 and a VOSviewer-style **density** view (item and cluster density). Nodes/clusters
 are selectable (→ documents), and the network exports to **Pajek** (`.net`/`.clu`/`.vec`).
 
+The tab **Overlay** shows the same network coloured by the average publication year, or the average citations, of the documents behind each node, with the scale below the picture (as the overlay visualisation of VOSviewer). A table from **Network Co-occurrence** can be connected with a single link, to *Data* or to *Edge Data*: it carries the whole network and its documents.
+
 ## Inputs
 - **Data** (`Table`) — bibliographic data (builds the network from a column), and/or
 - **Edge Data** (`Table`) — a precomputed From/To/Weight edge table.
@@ -39,5 +41,9 @@ are selectable (→ documents), and the network exports to **Pajek** (`.net`/`.c
 - **Edge width**, **Edge thickness by weight**, **Max edge width**, **Curved edges** — edge styling.
 - **Density (VOSviewer-style)** — **Bandwidth (%)** and **Labels on density** for the Item/Cluster density tabs.
 - **Clusters** — **Select** a community to forward all its items+documents; **Click selects whole cluster** toggles click behaviour.
+- **Overlay tab** — the property shown in the tab *Overlay*: average publication year or average citations.
+- **Components** — all components, the largest only, or those with at least *k* nodes (*k* = 2 removes just the isolated nodes); also applies to a network that arrives as an edge table.
+- **Export network…** — Pajek (`.net`, `.clu`, `.vec`), GraphML, GEXF (Gephi) or CSV tables of nodes and edges.
+- **Save image…** — saves the picture as PNG, SVG or JPG.
 
 **Actions:** Pajek export `.net` / `.clu` / `.vec` / `Save all`.

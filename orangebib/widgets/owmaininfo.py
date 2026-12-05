@@ -342,9 +342,14 @@ class OWMainInfo(BaseBibliumWidget):
         # Summary tab
         self.summary_widget = QWidget()
         summary_layout = QVBoxLayout(self.summary_widget)
-        self.summary_text = QTextEdit()
+        # a table like on the other tabs (it used to be a block of text)
+        self.summary_table = QTableWidget()
+        self.summary_table.setSelectionBehavior(QTableWidget.SelectRows)
+        summary_layout.addWidget(self.summary_table)
+        self.summary_text = QTextEdit()        # kept for the report text
         self.summary_text.setReadOnly(True)
         self.summary_text.setFont(QFont("Consolas", 10))
+        self.summary_text.setVisible(False)
         summary_layout.addWidget(self.summary_text)
         self.tabs.addTab(self.summary_widget, "Summary")
 
@@ -408,7 +413,7 @@ class OWMainInfo(BaseBibliumWidget):
         self._timeseries_df = None
         self._descriptives_df = None
 
-        self.summary_text.clear()
+        self.summary_text.clear(); self.summary_table.setRowCount(0)
         for tbl in (self.performance_table, self.timeseries_table,
                     self.descriptives_table):
             tbl.clear()
@@ -564,6 +569,7 @@ class OWMainInfo(BaseBibliumWidget):
             lines.append(f"  {row['Indicator']}: {fmt_value(row['Value'])}")
         lines.extend(["", "=" * 60])
         self.summary_text.setPlainText("\n".join(lines))
+        self._update_table(self.summary_table, self._summary_df)
 
     # =========================================================================
     # PERFORMANCE INDICATORS

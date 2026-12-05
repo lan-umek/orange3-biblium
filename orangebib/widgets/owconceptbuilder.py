@@ -211,6 +211,7 @@ class OWConceptBuilder(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -277,6 +278,19 @@ class OWConceptBuilder(OWWidget):
         file_layout.addWidget(self.file_label)
         file_layout.addStretch()
         define_box.layout().addLayout(file_layout)
+        file_help = QLabel(
+            "<b>File formats.</b> "
+            "<u>Spreadsheet</u> (.xlsx, .csv): one column per concept; the "
+            "column header is the name of the concept and the cells below it "
+            "are its keywords. "
+            "<u>Text</u> (.txt): one concept per line, "
+            "<code>name: keyword 1; keyword 2; keyword 3</code>. "
+            "<u>JSON</u>: a list of "
+            "<code>{\"name\": ..., \"keywords\": [...]}</code>, as written "
+            "by <i>Save to File</i>. Concepts whose name already exists are skipped.")
+        file_help.setWordWrap(True)
+        file_help.setStyleSheet("color: #555; font-size: 11px;")
+        define_box.layout().addWidget(file_help)
         
         # Manual definition
         manual_label = QLabel("Or define manually:")
@@ -812,14 +826,15 @@ class OWConceptBuilder(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _clear_results(self):

@@ -103,11 +103,50 @@ COMPARISON_TYPES = {
     },
     "Open Access Status": {
         "category": "Open Access",
-        "columns": ["Open Access", "is_oa", "OA Status"],
+        "columns": ["oa_is_oa", "is_oa", "open_access.is_oa", "Open Access",
+                    "oa_oa_status", "OA Status"],
         "value_type": "single",
-        "description": "Compare open access status distribution",
+        "description": "Compare the share of open-access documents",
+    },
+    "Research Field (OpenAlex)": {
+        "category": "Field",
+        "columns": ["oa_field", "primary_topic.field.display_name", "Field"],
+        "value_type": "single",
+        "group_by": "primary_topic.field.id",
+        "description": "Compare OpenAlex research fields (needs OpenAlex Enrichment)",
+    },
+    "Research Domain (OpenAlex)": {
+        "category": "Domain",
+        "columns": ["oa_domain", "primary_topic.domain.display_name", "Domain"],
+        "value_type": "single",
+        "group_by": "primary_topic.domain.id",
+        "description": "Compare OpenAlex research domains (needs OpenAlex Enrichment)",
     },
 }
+
+
+def _normalise_labels(counts, category):
+    """Bring category labels of the data and of the reference to one form and
+    add up the rows that become equal. ``counts`` has the columns
+    [category, "Count"]."""
+    from orangebib import counting
+    if counts is None or counts.empty or category in ("Year", "Country"):
+        return counts
+    df = counts[[category, "Count"]].copy()
+    if category == "Document Type":
+        df[category] = df[category].map(counting.normalize_doctype)
+    elif category == "Open Access":
+        df[category] = df[category].map(counting.normalize_open_access)
+    elif category == "SDG":
+        df[category] = df[category].map(
+            lambda v: f"SDG {counting.sdg_number(v)}" if counting.sdg_number(v) else None)
+    else:
+        df[category] = df[category].astype(str).str.strip()
+        df.loc[df[category].str.lower().isin(["", "nan", "none"]), category] = None
+    df = df.dropna(subset=[category])
+    df["Count"] = pd.to_numeric(df["Count"], errors="coerce").fillna(0)
+    return (df.groupby(category, as_index=False, sort=False)["Count"].sum()
+              .sort_values("Count", ascending=False).reset_index(drop=True))
 
 
 # =============================================================================
@@ -172,7 +211,7 @@ class OWBenchmarking(OWWidget):
     class Warning(OWWidget.Warning):
         no_matches = Msg("No matching categories between dataset and reference")
         custom_file_error = Msg("Could not load custom reference file: {}")
-        no_sdg = Msg("No SDG columns (SDG1\u201317) found. Run the SDG Identifier widget first, then connect its output here.")
+        no_sdg = Msg("No SDG information found. Run SDG Identifier or OpenAlex Enrichment (field 'sdgs') first.")
     
     class Information(OWWidget.Information):
         compared = Msg("Compared {:,} categories: {} over, {} under-represented")
@@ -180,6 +219,7 @@ class OWBenchmarking(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -494,6 +534,17 @@ class OWBenchmarking(OWWidget):
                 self._update_results_display()
                 self._send_outputs(None)
                 return
+
+            # The same thing is written differently by different databases
+            # ("Article" / "article", True / "All Open Access; Gold" ...):
+            # bring both sides to one form before they are matched.
+            observed_df = _normalise_labels(observed_df, category)
+            reference_df = _normalise_labels(reference_df, category)
+            if observed_df.empty or reference_df.empty:
+                self.Warning.no_matches()
+                self._update_results_display()
+                self._send_outputs(None)
+                return
             
             # Compute comparison
             result_df = self._compute_comparison(observed_df, reference_df, category)
@@ -581,20 +632,29 @@ class OWBenchmarking(OWWidget):
             counts = exploded.value_counts().reset_index()
             counts.columns = [category, "Count"]
         else:
-            counts = df[col].value_counts().reset_index()
+            values = df[col]
+            if category == "Open Access" and col == "Open Access":
+                # Scopus leaves the field empty for closed documents
+                texts = values.astype(str).str.strip().str.lower()
+                if not texts.isin(["true", "false", "1", "0", "1.0", "0.0"]).any():
+                    values = values.where(~texts.isin(["", "nan", "none"]), "closed")
+            counts = values.value_counts().reset_index()
             counts.columns = [category, "Count"]
         
         return counts
     
     def _get_sdg_distribution(self):
         """Get SDG distribution from binary columns."""
-        # Look for SDG01-SDG17 columns
-        sdg_cols = [c for c in self._df.columns 
-                    if c.startswith("SDG") and len(c) <= 5 and c[3:].isdigit()]
-        
-        if not sdg_cols:
+        # One column per goal (SDG Identifier) or a column listing the goals
+        # of each document (OpenAlex Enrichment: oa_sdgs)
+        from orangebib import counting
+        found = counting.sdg_counts(self._df)
+        if found is None:
             self.Warning.no_sdg()
             return None
+        return pd.DataFrame(list(found.items()), columns=["SDG", "Count"])
+
+        sdg_cols = []
         
         # Sum each SDG column. Values may be ints, bools, or strings
         # ("0"/"1", "True"/"False") depending on how the data was loaded,
@@ -650,6 +710,14 @@ class OWBenchmarking(OWWidget):
                 return fetch_openalex_doctype_counts(year_range=year_range)
             elif category == "Open Access":
                 return fetch_openalex_oa_counts(year_range=year_range)
+            elif COMPARISON_TYPES.get(self.comparison_type, {}).get("group_by"):
+                from biblium.representation import fetch_openalex_reference
+                ref = fetch_openalex_reference(
+                    group_by=COMPARISON_TYPES[self.comparison_type]["group_by"],
+                    year_range=year_range)
+                if ref is not None and len(ref):
+                    ref = ref.rename(columns={"Category": category})
+                return ref
             else:
                 self.Error.fetch_error(f"Unknown category: {category}")
                 return None

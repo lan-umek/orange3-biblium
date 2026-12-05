@@ -23,11 +23,13 @@ publication year and total citations.
 ## Outputs
 - **Per-paper Metrics** (`Table`) — velocity metrics per document.
 - **Summary** (`Table`) — counts of accelerating/steady/fading papers.
+- **Selected Documents** (`Table`) — Input documents with the chosen trend, or those selected in the table.
 
 ## Controls
 - **Max papers** — cap papers processed (speed).
 - **Current year** — reference year for age and recent-rate calculations.
 - **Recent window (yrs)** — length of the recent window for the recent rate.
 - **Min paper age** — ignore very new papers (too little history).
+- **Trend** — the documents with the chosen trend (or the rows selected in the table) go to *Selected Documents*.
 
 **Actions:** `Compute Velocity`, `Cancel`.

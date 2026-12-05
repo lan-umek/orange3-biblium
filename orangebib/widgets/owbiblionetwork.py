@@ -364,7 +364,8 @@ class OWBiblioNetwork(OWWidget):
 
     class Outputs:
         node_data = Output("Node Data", Table, doc="Nodes with degree & community")
-        selected = Output("Selected Documents", Table, doc="Docs for the selected node(s)")
+        selected = Output("Selected Documents", Table, default=True,
+                          doc="Documents that contain the selected node(s)")
         selected_nodes = Output("Selected Nodes", Table, doc="Stats of the selected node(s)")
 
     column_name = settings.Setting("")
@@ -388,6 +389,8 @@ class OWBiblioNetwork(OWWidget):
     edge_width = settings.Setting(1)
     edge_width_max = settings.Setting(6)
     edge_weight_scale = settings.Setting(False)
+    color_mode = settings.Setting(0)       # no longer used (kept for old workflows)
+    overlay_by = settings.Setting(0)       # Overlay tab: 0 average year, 1 average citations
 
     want_main_area = True
     resizing_enabled = True
@@ -406,6 +409,7 @@ class OWBiblioNetwork(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._nodes: List[str] = []
@@ -422,12 +426,19 @@ class OWBiblioNetwork(OWWidget):
         self.tabs = QTabWidget()
         self.graph = NetworkGraph(self)
         self.tabs.addTab(self.graph, "Network")
+        # the same network coloured by a property of the documents behind the
+        # nodes (as the overlay visualisation of VOSviewer)
+        self.overlay_graph = NetworkGraph(self)
+        self.tabs.addTab(self.overlay_graph, "Overlay")
         self.item_view = DensityView()
         self.tabs.addTab(self.item_view, "Item density")
         self.cluster_view = DensityView()
         self.tabs.addTab(self.cluster_view, "Cluster density")
-        self.tabs.currentChanged.connect(lambda _i: self._render_density())
+        self.tabs.currentChanged.connect(lambda _i: (self._render_density(), self._update_legend()))
         self.mainArea.layout().addWidget(self.tabs)
+        self.legend_label = QLabel("")
+        self.legend_label.setWordWrap(True)
+        self.mainArea.layout().addWidget(self.legend_label)
         if not HAS_NX:
             self.Error.no_networkx()
 
@@ -446,7 +457,9 @@ class OWBiblioNetwork(OWWidget):
             box, self, "component_mode",
             label="Components:", orientation="horizontal",
             items=["All components", "Largest only", "Size >= k nodes"],
-            callback=self._rebuild, sendSelectedValue=False)
+            callback=self._rebuild, sendSelectedValue=False,
+            tooltip="Largest only: just the largest connected component.\n"
+                    "Size >= k nodes: with k = 2 only the isolated nodes are removed.")
         gui.spin(box, self, "min_component_size", 2, 100, label="Min component size (k):",
                  callback=self._rebuild)
         self.layout_combo = gui.comboBox(
@@ -463,6 +476,13 @@ class OWBiblioNetwork(OWWidget):
             box, self, "node_size_by", label="Node size:", orientation="horizontal",
             items=["Weighted degree", "Frequency", "Betweenness", "Uniform"],
             callback=self._redraw, sendSelectedValue=False)
+        cm = gui.comboBox(
+            box, self, "overlay_by", label="Overlay tab:", orientation="horizontal",
+            items=["Average publication year", "Average citations"],
+            callback=self._redraw, sendSelectedValue=False)
+        cm.setToolTip("The tab 'Overlay' colours every node by the average publication year\n"
+                      "(or the average citations) of the documents it occurs in; the scale is\n"
+                      "shown below the network. The tab 'Network' is coloured by groups.")
 
         disp = gui.widgetBox(self.controlArea, "Display")
         gui.checkBox(disp, self, "curved", "Curved edges", callback=self._redraw)
@@ -515,6 +535,11 @@ class OWBiblioNetwork(OWWidget):
         ball = QPushButton("Save all (.net + .clu + .vec)")
         ball.clicked.connect(lambda: self._export("all"))
         exp.layout().addWidget(ball)
+        bother = QPushButton("Other formats… (GraphML, GEXF, CSV)")
+        bother.clicked.connect(self._export_other)
+        exp.layout().addWidget(bother)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(exp.layout(), self, lambda: self.tabs.currentWidget(), "network")
         self.controlArea.layout().addStretch(1)
 
     # --------------------------------------------------------------- input
@@ -523,8 +548,24 @@ class OWBiblioNetwork(OWWidget):
         self.Error.clear()
         if not HAS_NX:
             self.Error.no_networkx()
+        # A table from Network Co-occurrence (nodes or edges) may arrive on
+        # this input, because it is the one Orange links by default. It
+        # carries the whole network, so draw that.
+        self._data_is_network = False
+        if getattr(self, "_edge_table", None) is None:
+            self._edge_source = None
+        carried = self._carried_network(data)
+        if carried is not None:
+            self._data_is_network = True
+            self._apply_edges(carried[0], carried[1])
+            return
         self._data = data
         self._df = _table_to_df(data) if data is not None else None
+        if getattr(self, "_edge_table", None) is not None and data is not None:
+            # edges are connected as well: draw them, and use these documents
+            # for selection and for colouring by year or citations
+            self._apply_edges(self._edge_table, data)
+            return
         self.col_combo.blockSignals(True)
         self.col_combo.clear()
         if data is None:
@@ -544,15 +585,45 @@ class OWBiblioNetwork(OWWidget):
         self.col_combo.blockSignals(False)
         self._rebuild()
 
+    @staticmethod
+    def _carried_network(table):
+        """(edge table, documents or None) when ``table`` is a node or edge
+        table of Network Co-occurrence, else None."""
+        if table is None:
+            return None
+        extra = getattr(table, "attributes", None) or {}
+        if extra.get("biblium_edges") is not None:
+            return extra["biblium_edges"], extra.get("biblium_documents")
+        names = {v.name.lower() for v in list(table.domain.metas) + list(table.domain.attributes)}
+        if ({"source", "from"} & names) and ({"target", "to"} & names) and len(names) <= 6:
+            return table, extra.get("biblium_documents")
+        return None
+
     @Inputs.edges
     def set_edges(self, table):
         """Draw a network that was computed elsewhere (e.g. Citation Network):
         build the graph directly from a From/To/Weight edge table."""
+        self._edge_table = table if (table is not None and len(table)) else None
+        if self._edge_table is None:
+            self._edge_source = None
+            if self._data is not None and not getattr(self, "_data_is_network", False):
+                self.set_data(self._data)       # back to the network built from the data
+            return
+        extra = getattr(table, "attributes", None) or {}
+        documents = extra.get("biblium_documents")
+        if documents is None and not getattr(self, "_data_is_network", False):
+            documents = self._data
+        self._apply_edges(table, documents)
+
+    def _apply_edges(self, table, documents=None):
+        """Build the graph from an edge table; ``documents`` (the bibliographic
+        table the network was made from) links the nodes to their documents."""
         self.Error.clear()
         if table is None or len(table) == 0:
             return
         if not HAS_NX:
             self.Error.no_networkx(); return
+        self._edge_source = (table, documents)
         # collect From/To from metas/attributes, Weight from a numeric column
         cols = {v.name.lower(): v for v in
                 list(table.domain.metas) + list(table.domain.attributes)
@@ -584,10 +655,37 @@ class OWBiblioNetwork(OWWidget):
                 edges.append((idx_of[a], idx_of[b], w))
         if len(names) < 2 or not edges:
             self.Error.no_entities(); return
+        # the choice under 'Components' holds for a network from an edge table too
+        if self.component_mode in (1, 2):
+            from orangebib import netexport as _ne
+            keep = _ne.visible_nodes(
+                len(names), edges, largest_only=self.component_mode == 1,
+                min_size=self.min_component_size if self.component_mode == 2 else 0)
+            if 2 <= len(keep) < len(names):
+                edges, _remap = _ne.subnetwork(keep, edges)
+                names = [names[i] for i in keep]
+                idx_of = {n: i for i, n in enumerate(names)}
         self._nodes = names
         self._edges = edges
         self._occ = {i: 0 for i in range(len(names))}
-        self._node_docs = defaultdict(list)   # no document linkage from edges
+        self._node_docs = defaultdict(list)   # filled below when the documents are known
+        if documents is not None and len(documents):
+            try:
+                from orangebib import counting
+                ddf = _table_to_df(documents)
+                col = counting.find_entity_column(ddf, names, "")
+                if col is not None:
+                    lower = {n.strip().lower(): i for n, i in idx_of.items()}
+                    for row, value in enumerate(ddf[col]):
+                        for item in counting.split_countries(value):
+                            i = lower.get(item.strip().lower())
+                            if i is not None:
+                                self._node_docs[i].append(row)
+                    self._data = documents
+                    self._df = ddf
+                    self._occ = {i: len(self._node_docs.get(i, [])) for i in range(len(names))}
+            except Exception:  # noqa: BLE001  (the network is still drawn)
+                logger.exception("linking the nodes to their documents failed")
         G = nx.Graph()
         G.add_nodes_from(range(len(names)))
         for i, j, w in edges:
@@ -610,6 +708,15 @@ class OWBiblioNetwork(OWWidget):
     def _entity_columns(self):
         if self._df is None:
             return []
+        # columns that list several items per document; counts, identifiers
+        # and single-valued columns make no co-occurrence network
+        try:
+            from orangebib.counting import network_entity_columns
+            listed = network_entity_columns(self._df)
+            if listed:
+                return listed
+        except Exception:  # noqa: BLE001
+            logger.exception("choosing the entity columns failed")
         out = []
         for c in self._df.columns:
             cl = str(c).lower()
@@ -621,6 +728,10 @@ class OWBiblioNetwork(OWWidget):
 
     # ------------------------------------------------------------- compute
     def _rebuild(self):
+        source = getattr(self, "_edge_source", None)
+        if source is not None:          # the network comes from an edge table
+            self._apply_edges(*source)
+            return
         self.Error.clear()
         if self._df is None or not self.column_name or not HAS_NX:
             if not HAS_NX:
@@ -645,7 +756,7 @@ class OWBiblioNetwork(OWWidget):
         self._nodes = top
         if len(top) < 2:
             self.Information.built(len(top), 0)
-            self.graph.clear()
+            self.graph.clear(); self.overlay_graph.clear()
             return
 
         # co-occurrence edges + node-doc map
@@ -694,7 +805,7 @@ class OWBiblioNetwork(OWWidget):
                     G.add_edge(i, j, weight=w)
         if len(top) < 2:
             self.Information.built(len(top), len(edges))
-            self.graph.clear()
+            self.graph.clear(); self.overlay_graph.clear()
             return
         self._G = G
         # occurrences aligned to the (possibly remapped) node order
@@ -807,11 +918,15 @@ class OWBiblioNetwork(OWWidget):
         else:
             sizes = [(10 + 30 * (v / vmax if vmax else 0)) * scale for v in vals]
         colors = []
+        overlay, self._legend_overlay = self._overlay_colors()
+        self._legend_groups = self._groups_legend()
+        overlay_colors = []
         for i in range(len(self._nodes)):
-            if i in self._selected_nodes:
-                colors.append("#e67e22")
-            else:
-                colors.append(PALETTE[self._community[i] % len(PALETTE)])
+            selected = i in self._selected_nodes
+            colors.append("#e67e22" if selected
+                          else PALETTE[self._community[i] % len(PALETTE)])
+            overlay_colors.append("#e67e22" if selected
+                                  else overlay[i] if overlay is not None else "#bbbbbb")
         # hide labels of nodes smaller than the chosen fraction of the largest
         thr = self.label_min_pct / 100.0
         if vmax > 0:
@@ -822,8 +937,99 @@ class OWBiblioNetwork(OWWidget):
             labels = list(self._nodes)
         self.graph.render_graph(self._pos, self._nodes, self._edges, sizes,
                                 colors, labels, self.curved, self.show_labels)
+        self.overlay_graph.render_graph(self._pos, self._nodes, self._edges, sizes,
+                                        overlay_colors, labels, self.curved, self.show_labels)
+        self._update_legend()
         self._render_density()
         self._update_cluster_combo()
+
+    def _overlay_values(self, mode):
+        """Per node, the average year (mode 1) or citations (mode 2) of its
+        documents; None when the network has no documents behind it or the
+        column is missing."""
+        name = "average publication year" if mode == 1 else "average citations"
+        if self._df is None or not self._node_docs:
+            return None, name
+        from orangebib.counting import to_years, first_column, YEAR_COLUMNS
+        if mode == 1:
+            col = first_column(self._df.columns, YEAR_COLUMNS)
+            values = to_years(self._df[col]).tolist() if col else None
+        else:
+            col = first_column(self._df.columns, ["Cited by", "Times Cited", "cited_by_count",
+                                                  "oa_cited_by_count", "TC"])
+            values = pd.to_numeric(self._df[col], errors="coerce").tolist() if col else None
+        if values is None:
+            return None, name
+        index = {label: pos for pos, label in enumerate(self._df.index)}
+        out = []
+        for i in range(len(self._nodes)):
+            vals = [values[index[d]] for d in self._node_docs.get(i, []) if d in index]
+            vals = [v for v in vals if v == v]
+            out.append(sum(vals) / len(vals) if vals else float("nan"))
+        return out, name
+
+    def _groups_legend(self):
+        counts = {}
+        for g in self._community:
+            counts[g] = counts.get(g, 0) + 1
+        shown = sorted(counts)[:12]
+        return "<b>Groups:</b> " + "&nbsp;&nbsp;".join(
+            f'<span style="color:{PALETTE[g % len(PALETTE)]}">■</span> {g + 1} ({counts[g]})'
+            for g in shown) + (" …" if len(counts) > len(shown) else "")
+
+    def _overlay_colors(self):
+        """(colours, legend) of the Overlay tab; colours are None when the
+        overlay cannot be drawn, and the legend then says why."""
+        from orangebib.netpanel import ramp_color
+        mode = 2 if int(self.overlay_by) == 1 else 1
+        values, name = self._overlay_values(mode)
+        known = [v for v in (values or []) if v == v]
+        if not known:
+            return None, (f"<i>No overlay: the network has no documents behind it (it came "
+                          f"as a bare edge table), or the data have no column for the {name}. "
+                          "Connect the bibliographic data to the input Data as well.</i>")
+        lo, hi = min(known), max(known)
+        rng = (hi - lo) or 1.0
+        ramp = "".join(f'<span style="color:{ramp_color(k / 11).name()}">█</span>'
+                       for k in range(12))
+        legend = (f"<b>Colour — {name}:</b> {lo:.5g} {ramp} {hi:.5g}"
+                  "&nbsp;&nbsp;&nbsp;<span style=\"color:#bbbbbb\">■</span> no value")
+        return [ramp_color((v - lo) / rng).name() if v == v else "#bbbbbb" for v in values], legend
+
+    def _update_legend(self):
+        tab = self.tabs.tabText(self.tabs.currentIndex()) if self.tabs.count() else ""
+        self.legend_label.setText(getattr(self, "_legend_overlay", "") if tab == "Overlay"
+                                  else getattr(self, "_legend_groups", ""))
+
+    def _export_other(self):
+        """GraphML, GEXF (Gephi) or CSV, with the node properties."""
+        if not self._nodes:
+            return
+        from orangebib import netexport
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export network", "network",
+            ";;".join(label for label, ext in netexport.FORMATS if ext != ".net"))
+        if not path:
+            return
+        import os
+        if not os.path.splitext(path)[1]:
+            path += next((ext for label, ext in netexport.FORMATS if label == chosen), ".graphml")
+        n = len(self._nodes)
+        attrs = {"weighted_degree": [float(d) for d in self._degree],
+                 "frequency": [float(self._occ.get(i, 0)) for i in range(n)],
+                 "betweenness": [float(self._betweenness[i]) if i < len(self._betweenness) else 0.0
+                                 for i in range(n)]}
+        for mode in (1, 2):          # both overlays go into the file when available
+            values, name = self._overlay_values(mode)
+            if values is not None:
+                attrs[name.replace(" ", "_")] = [float(v) if v == v else 0.0 for v in values]
+        try:
+            written = netexport.export_network(path, self._nodes, self._edges, attrs,
+                                               groups=self._community)
+            self.Information.exported(", ".join(os.path.basename(p) for p in written))
+        except Exception as e:  # noqa: BLE001
+            logger.exception("network export failed")
+            self.Warning.export_failed(str(e))
 
     def _after_label_thresh(self):
         self._redraw()

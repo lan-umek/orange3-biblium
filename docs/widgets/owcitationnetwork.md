@@ -31,5 +31,6 @@ structurally important citations through the field. Exports to Pajek.
 - **Node size** — sizing metric (e.g. local citations).
 - **Label format** — author+year, author+year+source, DOI/EID, …
 - **Curved edges / Show labels / Highlight main path** — display options.
+- **Export network…** — Pajek (`.net`, `.clu`, `.vec`), GraphML, GEXF (Gephi) or CSV tables of nodes and edges.
 
 **Actions:** `Build Network`, Pajek export `.net` / `.clu` / `.vec` / `Save all`.

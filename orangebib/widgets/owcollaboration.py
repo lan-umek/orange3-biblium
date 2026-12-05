@@ -313,11 +313,22 @@ if HAS_ORANGE:
             edge_data = Output("Edge Data", Table,
                                doc="Source/Target/Weight, for Plot Bibliometric Network")
             matrix = Output("Collaboration Matrix", Table, doc="Unit × unit counts")
+            selected_nodes = Output("Selected Nodes", Table, doc="The units selected in the picture")
+            selected_documents = Output("Selected Documents", Table,
+                                        doc="Documents (co-)authored by the selected units")
 
         level_index = settings.Setting(0)
         column = settings.Setting(AUTO)
         top_n = settings.Setting(50)
         min_collab = settings.Setting(1)
+        # options of the network view
+        net_partition = settings.Setting("Louvain")
+        net_show_labels = settings.Setting(True)
+        net_label_top = settings.Setting(30)
+        net_color_by = settings.Setting("Groups")
+        net_font = settings.Setting(8)
+        net_hide_isolated = settings.Setting(False)
+        net_largest_only = settings.Setting(False)
 
         want_main_area = True
         resizing_enabled = True
@@ -364,8 +375,10 @@ if HAS_ORANGE:
                 "<small>A link joins two units that co-authored a document; its "
                 "weight is the number of such documents. Node size = total link "
                 "strength. SCP/MCP = single-/multi-country publications.<br>"
-                "Connect <i>Edge Data</i> to <b>Plot Bibliometric Network</b> for "
-                "layouts, density view and Pajek export.</small>")
+                "Groups, labels, colouring by a property (overlay), selection "
+                "and export are under <i>Network view</i>. For other layouts and "
+                "the density view connect <i>Edge Data</i> to <b>Plot "
+                "Bibliometric Network</b>.</small>")
             note.setWordWrap(True)
             self.controlArea.layout().addWidget(note)
 
@@ -373,16 +386,16 @@ if HAS_ORANGE:
             self.run_btn.setMinimumHeight(30)
             self.run_btn.clicked.connect(self._rebuild)
             self.controlArea.layout().addWidget(self.run_btn)
-            self.controlArea.layout().addStretch(1)
 
-            self.graph = pg.PlotWidget(background="w")
-            self.graph.hideAxis("bottom"); self.graph.hideAxis("left")
-            self.graph.setAspectLocked(True)
-            self._scatter = pg.ScatterPlotItem(hoverable=True)
-            self._tip = pg.TextItem(color="k", fill=pg.mkBrush(255, 255, 220, 230), anchor=(0, 1))
-            self._tip.setZValue(100); self._tip.hide()
-            self.graph.scene().sigMouseMoved.connect(self._hover)
-            self.mainArea.layout().addWidget(self.graph)
+            from orangebib.netpanel import NetworkPanel
+            self._data = None
+            self._units = []
+            self._avg_year = {}
+            self.panel = NetworkPanel(self, self.controlArea.layout(), self.mainArea.layout(),
+                                      on_selection=self._on_selection,
+                                      default_name="collaboration_network")
+            self.graph = self.panel.graph
+            self.controlArea.layout().addStretch(1)
 
             if not HAS_NX:
                 self.Error.no_networkx()
@@ -429,6 +442,7 @@ if HAS_ORANGE:
         @Inputs.data
         def set_data(self, data):
             self.Error.clear(); self.Warning.clear(); self.Information.clear()
+            self._data = data
             self._df = _table_to_df(data) if data is not None else None
             self._fill_columns()
             if data is None:
@@ -438,8 +452,10 @@ if HAS_ORANGE:
             self._rebuild()
 
         def _clear(self):
-            self.graph.clear(); self._nodes = []
+            self.panel.clear(); self._nodes = []
             self.source_label.setText("")
+            self.Outputs.selected_nodes.send(None)
+            self.Outputs.selected_documents.send(None)
             self.Outputs.node_data.send(None)
             self.Outputs.edge_data.send(None)
             self.Outputs.matrix.send(None)
@@ -466,6 +482,22 @@ if HAS_ORANGE:
                 self._clear(); return
             self.source_label.setText(f"<small>Using {source}; "
                                       f"{sum(1 for u in units if u)} documents.</small>")
+            self._units = [set(u) for u in units]
+            # average publication year per unit, for the overlay colouring
+            self._avg_year = {}
+            try:
+                from orangebib.counting import to_years, first_column, YEAR_COLUMNS
+                ycol = first_column(self._df.columns, YEAR_COLUMNS)
+                if ycol:
+                    sums, counts = {}, {}
+                    for u_set, y in zip(self._units, to_years(self._df[ycol])):
+                        if y == y:
+                            for u in u_set:
+                                sums[u] = sums.get(u, 0.0) + y
+                                counts[u] = counts.get(u, 0) + 1
+                    self._avg_year = {u: round(sums[u] / counts[u], 2) for u in sums}
+            except Exception:  # noqa: BLE001
+                logger.warning("average year per unit failed", exc_info=True)
             nodes, edges = collaboration_network(units, lv, self.top_n, self.min_collab)
             self._send(nodes, edges)
             self._draw(nodes, edges)
@@ -507,62 +539,45 @@ if HAS_ORANGE:
 
         # --------------------------------------------------------------- plot
         def _draw(self, nodes, edges):
-            self.graph.clear()
+            """Hand the network to the shared network view."""
             self._nodes = list(nodes["Node"]) if not nodes.empty else []
             if not self._nodes:
+                self.panel.clear()
                 return
-            G = self._G
-            k = 1.3 / (max(len(self._nodes), 1) ** 0.5)
-            try:
-                pos = nx.spring_layout(G, weight="weight", seed=42, k=k)
-            except Exception:  # noqa: BLE001
-                pos = nx.circular_layout(G)
-            self._pos = {i: (float(p[0]), float(p[1])) for i, p in pos.items()}
-            self._deg = [float(x) for x in nodes["Total link strength"]]
             idx = {n: i for i, n in enumerate(self._nodes)}
             self._edges = [(idx[a], idx[b], int(w)) for a, b, w in edges.itertuples(index=False)]
-            wmax = max([w for _i, _j, w in self._edges] or [1])
-            for i, j, w in self._edges:
-                x0, y0 = self._pos[i]; x1, y1 = self._pos[j]
-                self.graph.addItem(pg.PlotCurveItem(
-                    x=np.array([x0, x1]), y=np.array([y0, y1]),
-                    pen=pg.mkPen((150, 150, 150, 120), width=0.6 + 3.4 * w / wmax)))
-            dmax = max(self._deg) if self._deg and max(self._deg) > 0 else 1
-            spots = [{"pos": self._pos[i], "data": i,
-                      "size": 8 + 24 * (self._deg[i] / dmax),
-                      "brush": pg.mkBrush(PALETTE[self._comm[i] % len(PALETTE)]),
-                      "pen": pg.mkPen("w", width=0.5)} for i in range(len(self._nodes))]
-            self._scatter = pg.ScatterPlotItem(hoverable=True)
-            self._scatter.setData(spots)
-            self.graph.addItem(self._scatter)
-            order = sorted(range(len(self._nodes)), key=lambda i: -self._deg[i])
-            for i in order[:30]:
-                t = pg.TextItem(str(self._nodes[i])[:24], color=(40, 40, 40), anchor=(0.5, 1.2))
-                t.setPos(*self._pos[i]); self.graph.addItem(t)
-            self._tip.hide()
-            self.graph.addItem(self._tip)
-            self.graph.getViewBox().autoRange()
+            single_lbl, multi_lbl = LEVEL_LABELS[self._level()]
+            tips = [f"{r['Node']}\n"
+                    f"documents: {int(r['Documents'])}\n"
+                    f"{single_lbl}: {int(r[single_lbl])}, {multi_lbl}: {int(r[multi_lbl])}\n"
+                    f"partners: {int(r['Partners'])}, "
+                    f"link strength: {int(r['Total link strength'])}"
+                    for _, r in nodes.iterrows()]
+            attrs = {c: [float(v) for v in nodes[c]] for c in nodes.columns if c != "Node"}
+            if self._avg_year:
+                attrs["Average year"] = [self._avg_year.get(n, float("nan")) for n in self._nodes]
+            self.panel.set_network(self._nodes, list(nodes["Total link strength"]), self._edges,
+                                   attrs=attrs, tips=tips, size_name="total link strength")
+            # the groups of the view go to the node table
+            nd = nodes.copy()
+            nd["Community"] = [g + 1 for g in self.panel.groups]
+            self._ndf = nd
+            self.Outputs.node_data.send(_df_to_table(nd))
 
-        def _hover(self, p):
-            if not self._nodes or self._ndf is None:
+        def _on_selection(self, picked):
+            """Selected units and the documents they (co-)authored."""
+            if self._ndf is None or not picked:
+                self.Outputs.selected_nodes.send(None)
+                self.Outputs.selected_documents.send(None)
                 return
-            vb = self.graph.getPlotItem().vb
-            if not self.graph.sceneBoundingRect().contains(p):
-                self._tip.hide(); return
-            mp = vb.mapSceneToView(p)
-            pts = self._scatter.pointsAt(mp)
-            if len(pts):
-                row = self._ndf.iloc[pts[0].data()]
-                single_lbl, multi_lbl = LEVEL_LABELS[self._level()]
-                self._tip.setText(
-                    f"{row['Node']}\n"
-                    f"documents: {int(row['Documents'])}\n"
-                    f"{single_lbl}: {int(row[single_lbl])}, {multi_lbl}: {int(row[multi_lbl])}\n"
-                    f"partners: {int(row['Partners'])}, "
-                    f"link strength: {int(row['Total link strength'])}")
-                self._tip.setPos(mp.x(), mp.y()); self._tip.show()
-            else:
-                self._tip.hide()
+            nd = self._ndf.copy()
+            nd["Community"] = [g + 1 for g in self.panel.groups]
+            self.Outputs.node_data.send(_df_to_table(nd))
+            self.Outputs.selected_nodes.send(_df_to_table(nd.iloc[picked]))
+            names = {self._nodes[i] for i in picked}
+            rows = [r for r, units in enumerate(self._units) if units & names]
+            ok = self._data is not None and rows and max(rows) < len(self._data)
+            self.Outputs.selected_documents.send(self._data[rows] if ok else None)
 
 
 if __name__ == "__main__" and HAS_ORANGE:

@@ -17,10 +17,11 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from AnyQt.QtCore import Qt
 from AnyQt.QtWidgets import (
     QHBoxLayout, QGridLayout, QLabel, QComboBox,
     QPushButton, QSpinBox, QCheckBox, QTableWidget,
-    QTableWidgetItem,
+    QTableWidgetItem, QTabWidget, QWidget, QVBoxLayout,
 )
 
 from Orange.data import Table, Domain, ContinuousVariable, DiscreteVariable, StringVariable
@@ -115,6 +116,8 @@ class OWTrendAnalysis(OWWidget):
     predict_last_year = settings.Setting(False)
     
     auto_apply = settings.Setting(True)
+    plot_series = settings.Setting("Number of Documents")
+    plot_style = settings.Setting("Bars")
     
     want_main_area = True
     resizing_enabled = True
@@ -133,6 +136,7 @@ class OWTrendAnalysis(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -159,6 +163,8 @@ class OWTrendAnalysis(OWWidget):
         self.type_combo.currentTextChanged.connect(self._on_type_changed)
         type_layout.addWidget(self.type_combo, 0, 1)
         type_box.layout().addLayout(type_layout)
+        # with a single kind of analysis there is nothing to choose
+        type_box.setVisible(len(ANALYSIS_TYPES) > 1)
         
         # Time Period
         time_box = gui.widgetBox(self.controlArea, "Time Period")
@@ -267,11 +273,141 @@ class OWTrendAnalysis(OWWidget):
         self.summary_label.setWordWrap(True)
         summary_box.layout().addWidget(self.summary_label)
         
+        self.main_tabs = QTabWidget()
+        self.mainArea.layout().addWidget(self.main_tabs)
+
+        # Plot
+        plot_page = QWidget()
+        plot_layout = QVBoxLayout(plot_page)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Show:"))
+        self.series_combo = QComboBox()
+        self.series_combo.setMinimumContentsLength(28)
+        self.series_combo.currentTextChanged.connect(self._on_series_changed)
+        row.addWidget(self.series_combo)
+        self.style_combo = QComboBox()
+        self.style_combo.addItems(["Bars", "Line", "Area"])
+        self.style_combo.setCurrentText(self.plot_style)
+        self.style_combo.currentTextChanged.connect(self._on_style_changed)
+        row.addWidget(self.style_combo)
+        row.addStretch()
+        plot_layout.addLayout(row)
+        self.plot = None
+        try:
+            import pyqtgraph as pg
+            self._pg = pg
+            self.plot = pg.PlotWidget(background="w")
+            self.plot.getPlotItem().setMenuEnabled(False)
+            self.plot.showGrid(x=False, y=False)
+            plot_layout.addWidget(self.plot)
+            from orangebib.plotexport import add_save_image_button
+            add_save_image_button(row, self, self.plot, "trend")
+        except Exception:  # noqa: BLE001
+            logger.exception("trend plot unavailable")
+            plot_layout.addWidget(QLabel("The plot needs pyqtgraph."))
+        self.main_tabs.addTab(plot_page, "📈 Plot")
+
         # Results table
-        results_box = gui.widgetBox(self.mainArea, "Trend Data")
         self.results_table = QTableWidget()
         self.results_table.setMinimumHeight(300)
-        results_box.layout().addWidget(self.results_table)
+        self.main_tabs.addTab(self.results_table, "📋 Trend Data")
+
+        # Growth indicators
+        self.indicators_table = QTableWidget()
+        self.indicators_table.setColumnCount(3)
+        self.indicators_table.setHorizontalHeaderLabels(["Indicator", "Value", "Note"])
+        self.main_tabs.addTab(self.indicators_table, "📐 Growth indicators")
+
+    def _on_series_changed(self, text):
+        if text and not self._filling_series:
+            self.plot_series = text
+            self._draw_plot()
+
+    def _on_style_changed(self, text):
+        self.plot_style = text
+        self._draw_plot()
+
+    _filling_series = False
+
+    def _numeric_rows(self, df):
+        """Rows whose Year is a plain year (merged periods such as '<2000' are left out)."""
+        mask = df["Year"].apply(lambda v: isinstance(v, (int, float, np.integer, np.floating))
+                                or str(v).isdigit())
+        return df.loc[mask]
+
+    def _fill_series_combo(self):
+        df = self._result_df
+        self._filling_series = True
+        self.series_combo.clear()
+        if df is not None and not df.empty:
+            names = [c for c in df.columns
+                     if c not in ("Year", "Trendline", "R²")
+                     and pd.api.types.is_numeric_dtype(df[c])]
+            self.series_combo.addItems(names)
+            if self.plot_series in names:
+                self.series_combo.setCurrentText(self.plot_series)
+            elif names:
+                self.plot_series = names[0]
+        self._filling_series = False
+
+    def _draw_plot(self):
+        if self.plot is None:
+            return
+        pg = self._pg
+        self.plot.clear()
+        df = self._result_df
+        if df is None or df.empty or "Year" not in df.columns \
+                or self.plot_series not in df.columns:
+            return
+        part = self._numeric_rows(df)
+        if part.empty:
+            return
+        x = part["Year"].astype(float).to_numpy()
+        y = pd.to_numeric(part[self.plot_series], errors="coerce").to_numpy(dtype=float)
+        ok = ~np.isnan(y)
+        x, y = x[ok], y[ok]
+        if not len(x):
+            return
+        step = float(np.min(np.diff(x))) if len(x) > 1 else 1.0
+        color = "#2563eb"
+        if self.plot_style == "Bars":
+            self.plot.addItem(pg.BarGraphItem(x=x, height=y, width=0.8 * step,
+                                              brush=color, pen=pg.mkPen("#1e40af")))
+        elif self.plot_style == "Area":
+            self.plot.plot(x, y, pen=pg.mkPen(color, width=2), fillLevel=0,
+                           brush=pg.mkBrush(37, 99, 235, 70))
+        else:
+            self.plot.plot(x, y, pen=pg.mkPen(color, width=2), symbol="o",
+                           symbolSize=6, symbolBrush=color)
+        if self.plot_series == "Number of Documents" and "Trendline" in part.columns:
+            t = pd.to_numeric(part["Trendline"], errors="coerce").to_numpy(dtype=float)[ok]
+            good = ~np.isnan(t)
+            if good.any():
+                self.plot.plot(x[good], t[good],
+                               pen=pg.mkPen("#dc2626", width=2, style=Qt.DashLine),
+                               name=self.trendline_type)
+        self.plot.setLabel("bottom", "Year")
+        self.plot.setLabel("left", self.plot_series)
+
+    def _fill_indicators(self):
+        from orangebib.trends import growth_indicators
+        table = self.indicators_table
+        table.setRowCount(0)
+        df = self._result_df
+        if df is None or df.empty or "Year" not in df.columns:
+            return
+        part = self._numeric_rows(df)
+        rows = []
+        for column, title in (("Number of Documents", "Documents"),
+                              ("Total Citations", "Citations")):
+            if column in part.columns:
+                for name, value, note in growth_indicators(part["Year"], part[column]):
+                    rows.append((f"{title}: {name}", value, note))
+        table.setRowCount(len(rows))
+        for i, (name, value, note) in enumerate(rows):
+            for j, text in enumerate((name, value, note)):
+                table.setItem(i, j, QTableWidgetItem(str(text)))
+        table.resizeColumnsToContents()
     
     # =========================================================================
     # EVENT HANDLERS
@@ -671,7 +807,9 @@ class OWTrendAnalysis(OWWidget):
             summary.append(("Citations", "Average per Year", f"{avg:.1f}"))
         
         if "Percentage Change Documents" in df.columns:
-            changes = df["Percentage Change Documents"].dropna()
+            # a year that follows a year without documents has no finite change
+            changes = df["Percentage Change Documents"].replace(
+                [np.inf, -np.inf], np.nan).dropna()
             if len(changes) > 0:
                 avg_growth = changes.mean()
                 summary.append(("Growth", "Avg Annual Growth (%)", f"{avg_growth:.1f}"))
@@ -729,7 +867,17 @@ class OWTrendAnalysis(OWWidget):
             self.summary_label.setText("No results")
             self.results_table.setRowCount(0)
             self.results_table.setColumnCount(0)
+            self.indicators_table.setRowCount(0)
+            self._fill_series_combo()
+            if self.plot is not None:
+                self.plot.clear()
             return
+        try:
+            self._fill_series_combo()
+            self._draw_plot()
+            self._fill_indicators()
+        except Exception:  # noqa: BLE001  (the table below must still appear)
+            logger.exception("trend plot or indicators failed")
         
         df = self._result_df
         

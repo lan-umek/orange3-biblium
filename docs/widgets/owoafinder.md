@@ -29,6 +29,7 @@ unauthorised sources).
 
 - **DOI column** — the column whose DOIs are resolved to OA locations.
 - **Email (polite pool)** — your e-mail for OpenAlex's faster polite pool (optional, recommended).
+- **Download PDFs…** — saves the freely available PDFs of the selected rows (or of all) into a folder, named `FirstAuthor_Year_Title.pdf`. Every open-access copy listed by OpenAlex is tried; with an e-mail address, also the copies known to Unpaywall. A link that does not lead to a PDF is not saved; the column *Download* gives the reason.
 
 **Actions:** `Find PDFs` (start), `Cancel` (stop). The results table is
 double-clickable to open each link.

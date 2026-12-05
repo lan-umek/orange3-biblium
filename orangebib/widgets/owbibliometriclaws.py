@@ -27,6 +27,8 @@ from Orange.widgets.widget import OWWidget, Input, Output, Msg
 from Orange.widgets.visualize.utils.plotutils import AxisItem, PlotWidget
 from Orange.widgets.utils.widgetpreview import WidgetPreview
 
+from AnyQt.QtWidgets import QLabel  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 
@@ -262,9 +264,10 @@ class LawPlotGraph(PlotWidget):
             self.setLabel('bottom', 'Number of Publications')
             self.setLabel('left', 'Proportion of Authors')
         
-        self.scatter_observed = pg.ScatterPlotItem(
-            x=x, y=y_obs, pen=pg.mkPen(None),
-            brush=pg.mkBrush(PLOT_COLORS["observed"]), size=10, name="Observed"
+        # a PlotDataItem follows the logarithmic axes; a ScatterPlotItem does not
+        self.scatter_observed = pg.PlotDataItem(
+            x=x, y=y_obs, pen=None, symbol="o", symbolSize=10, symbolPen=None,
+            symbolBrush=pg.mkBrush(PLOT_COLORS["observed"]), name="Observed"
         )
         self.addItem(self.scatter_observed)
         
@@ -297,6 +300,37 @@ class LawPlotGraph(PlotWidget):
             x=x, y=cumsum, pen=pg.mkPen(PLOT_COLORS["observed"], width=2), name="Cumulative"
         )
         self.addItem(self.scatter_observed)
+
+        # the three Bradford zones as coloured bands, each with about a
+        # third of the articles
+        if show_zones and len(ranks):
+            z = data["zones"]
+            n = len(ranks)
+            b1 = min(max(int(z["zone1"]["journals"]), 1), n)
+            b2 = min(max(b1 + int(z["zone2"]["journals"]), b1), n)
+
+            def _x(rank):
+                rank = max(float(rank), 1.0)
+                return float(np.log(rank)) if log_scale else rank
+
+            x0 = _x(1) if log_scale else 0.5
+            bounds = [(x0, _x(b1 + 0.5)), (_x(b1 + 0.5), _x(b2 + 0.5)), (_x(b2 + 0.5), _x(n))]
+            titles = ["Zone 1 (core)", "Zone 2", "Zone 3"]
+            top = float(cumsum[-1])
+            for i, ((left, right), color) in enumerate(zip(bounds, PLOT_COLORS["zones"])):
+                if right <= left:
+                    continue
+                c = pg.mkColor(color); c.setAlpha(45)
+                band = pg.LinearRegionItem(values=(left, right), movable=False,
+                                           brush=pg.mkBrush(c), pen=pg.mkPen(None))
+                band.setZValue(-10)
+                self.addItem(band)
+                info = z[f"zone{i + 1}"]
+                label = pg.TextItem(
+                    f"{titles[i]}\n{int(info['journals'])} sources\n{int(info['articles'])} articles",
+                    color=color, anchor=(0.5, 0))
+                label.setPos((left + right) / 2, top * (0.30 - 0.0 * i))
+                self.addItem(label)
         
         k = data['bradford_multiplier']
         k_str = f"{k:.2f}" if not np.isnan(k) else "N/A"
@@ -442,6 +476,9 @@ class OWBibliometricLaws(OWWidget):
     class Outputs:
         results = Output("Results", Table, doc="Law analysis results")
         distribution = Output("Distribution", Table, doc="Frequency distribution")
+        zone_documents = Output("Zone Documents", Table,
+                                doc="Bradford's law: the documents published in the sources "
+                                    "of the chosen zone")
     
     # Settings
     law_index = settings.Setting(0)
@@ -449,13 +486,14 @@ class OWBibliometricLaws(OWWidget):
     show_theoretical = settings.Setting(True)
     use_log_scale = settings.Setting(True)
     show_grid = settings.Setting(False)
+    bradford_zone = settings.Setting(0)     # 0 = zone 1 (core), 1 = zone 2, 2 = zone 3
     
     want_main_area = True
     
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
         no_column = Msg("Please select a column")
-        insufficient_data = Msg("Insufficient data for analysis (need at least 3 entities)")
+        insufficient_data = Msg("Column '{}' has {} distinct value(s); at least 3 are needed. Choose another column.")
         analysis_error = Msg("Analysis error: {}")
     
     class Warning(OWWidget.Warning):
@@ -466,6 +504,7 @@ class OWBibliometricLaws(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -493,12 +532,23 @@ class OWBibliometricLaws(OWWidget):
         
         # Options
         opt_box = gui.widgetBox(self.controlArea, "Options")
-        gui.checkBox(opt_box, self, "show_theoretical", "Show theoretical fit",
+        gui.checkBox(opt_box, self, "show_theoretical",
+                     "Show theoretical fit / Bradford zones",
                      callback=self._update_plot)
         gui.checkBox(opt_box, self, "use_log_scale", "Use log-log scale",
                      callback=self._update_plot)
         gui.checkBox(opt_box, self, "show_grid", "Show grid",
                      callback=self._update_grid)
+        self.zone_combo = gui.comboBox(
+            opt_box, self, "bradford_zone", label="Send documents of:",
+            orientation="horizontal",
+            items=["Zone 1 (core)", "Zone 2", "Zone 3"], sendSelectedValue=False,
+            callback=self._send_zone_documents,
+            tooltip="Bradford's law: the documents of the sources in this zone go to the "
+                    "output 'Zone Documents'.")
+        self.zone_label = QLabel(""); self.zone_label.setWordWrap(True)
+        self.zone_label.setStyleSheet("color: #555;")
+        opt_box.layout().addWidget(self.zone_label)
         
         # Analyze button
         self.analyze_btn = gui.button(
@@ -559,15 +609,29 @@ class OWBibliometricLaws(OWWidget):
         }
         
         search_patterns = patterns.get(law_key, [])
-        
-        for col in self._columns:
-            col_lower = col.lower()
-            for pattern in search_patterns:
-                if pattern in col_lower:
-                    idx = self._columns.index(col)
-                    self.col_combo.setCurrentIndex(idx)
-                    self.column_name = col
-                    return
+
+        # Exact, well-known column names first. A plain substring match is not
+        # enough: "Source" (the database a record came from) contains "source"
+        # but holds one value, and so cannot show a journal scatter.
+        preferred = {
+            "lotka": ["Authors", "Author full names", "AU"],
+            "bradford": ["Source title", "Journal", "SO", "Source"],
+            "zipf": ["Title", "Abstract", "Author Keywords"],
+            "price": ["Authors", "Author full names", "AU"],
+            "pareto": ["Authors", "Source title", "AU"],
+        }.get(law_key, [])
+
+        def usable(col):
+            return self._df is not None and self._df[col].nunique(dropna=True) >= 3
+
+        candidates = [c for c in preferred if c in self._columns]
+        candidates += [c for c in self._columns
+                       if any(p in c.lower() for p in search_patterns) and c not in candidates]
+        for col in candidates:
+            if usable(col):
+                self.col_combo.setCurrentIndex(self._columns.index(col))
+                self.column_name = col
+                return
     
     def _update_info_text(self):
         law_key = LAWS[self.law_index][1]
@@ -639,12 +703,13 @@ requiring geometrically more journals.</p>
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
         data = {}
-        for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
-        for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
-        for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+        domain = table.domain
+        for var in list(domain.attributes) + list(domain.metas) + list(domain.class_vars):
+            col = table.get_column(var)
+            if var.is_discrete:
+                # categories by name, not by their internal number
+                col = [var.values[int(v)] if v == v else None for v in col]
+            data[var.name] = col
         return pd.DataFrame(data)
     
     def _run_analysis(self):
@@ -713,11 +778,14 @@ requiring geometrically more journals.</p>
         """Analyze Lotka, Bradford, Price, or Pareto."""
         # Bradford doesn't split values (each doc has one source)
         split_values = law_key not in ["bradford"]
+        if law_key != "bradford":
+            self.Outputs.zone_documents.send(None)
+            self.zone_label.setText("")
         
         names, counts = self._get_entity_counts(split_values=split_values)
         
         if len(counts) < 3:
-            self.Error.insufficient_data()
+            self.Error.insufficient_data(self.column_name, len(counts))
             return
         
         if len(counts) < 10:
@@ -735,6 +803,7 @@ requiring geometrically more journals.</p>
             self._results = compute_bradford(counts, names)
             self.graph.plot_bradford(self._results, self.use_log_scale, self.show_theoretical)
             self._show_bradford_results()
+            self._send_zone_documents()
         
         elif law_key == "price":
             self._results = compute_price(counts)
@@ -746,6 +815,27 @@ requiring geometrically more journals.</p>
             self.graph.plot_pareto(self._results)
             self._show_pareto_results()
     
+    def _send_zone_documents(self):
+        """Documents whose source lies in the chosen Bradford zone."""
+        res = getattr(self, "_results", None)
+        if (not isinstance(res, dict) or "zones" not in res or self._data is None
+                or self._df is None or self.column_name not in self._df.columns):
+            self.Outputs.zone_documents.send(None)
+            self.zone_label.setText("")
+            return
+        names = [str(n) for n in res["sorted_names"]]
+        b1 = min(max(int(res["zones"]["zone1"]["journals"]), 1), len(names))
+        b2 = min(max(b1 + int(res["zones"]["zone2"]["journals"]), b1), len(names))
+        parts = [names[:b1], names[b1:b2], names[b2:]]
+        wanted = set(parts[min(max(int(self.bradford_zone), 0), 2)])
+        column = self._df[self.column_name]
+        rows = [i for i, v in enumerate(column)
+                if v is not None and v == v and str(v).strip() in wanted]
+        rows = [i for i in rows if i < len(self._data)]
+        self.zone_label.setText(
+            f"{len(wanted)} sources, {len(rows)} documents → output 'Zone Documents'")
+        self.Outputs.zone_documents.send(self._data[rows] if rows else None)
+
     def _analyze_zipf(self):
         """Analyze Zipf's Law (word frequency)."""
         values = self._df[self.column_name].dropna()
@@ -758,7 +848,7 @@ requiring geometrically more journals.</p>
             word_counts.update(words)
         
         if len(word_counts) < 10:
-            self.Error.insufficient_data()
+            self.Error.insufficient_data(self.column_name, len(word_counts))
             return
         
         self._results = compute_zipf(dict(word_counts))

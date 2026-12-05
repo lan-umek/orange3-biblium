@@ -328,6 +328,7 @@ class OWOpenAlexEnrichment(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._worker: Optional[EnrichWorker] = None

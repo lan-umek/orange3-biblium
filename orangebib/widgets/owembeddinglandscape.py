@@ -103,9 +103,12 @@ class OWEmbeddingLandscape(OWWidget):
 
     class Outputs:
         coordinates = Output("Coordinates", Table, doc="2-D coords + cluster per document")
+        selected_documents = Output("Selected Documents", Table,
+                                    doc="Documents (or whole clusters) selected in the landscape")
 
     text_col = settings.Setting("")
     n_clusters = settings.Setting(10)
+    select_cluster = settings.Setting(True)
 
     want_main_area = True
     resizing_enabled = True
@@ -120,6 +123,7 @@ class OWEmbeddingLandscape(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -147,15 +151,33 @@ class OWEmbeddingLandscape(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+
+        sbox = gui.widgetBox(self.controlArea, "Selection")
+        gui.checkBox(sbox, self, "select_cluster", "A click selects the whole cluster")
+        hint = QLabel("Click a point to select it (or its cluster); Ctrl+click adds to the "
+                      "selection. The selected documents go to 'Selected Documents'.")
+        hint.setWordWrap(True); hint.setStyleSheet("color: #555;")
+        sbox.layout().addWidget(hint)
+        clear_btn = QPushButton("Clear selection")
+        clear_btn.clicked.connect(self._clear_selection)
+        sbox.layout().addWidget(clear_btn)
+        self._selected = set()
+        self.graph = pg.PlotWidget(background="w")
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, self.graph, "embedding_landscape")
         self.controlArea.layout().addStretch(1)
 
-        self.graph = pg.PlotWidget(background="w")
-        self.graph.getPlotItem().showGrid(x=True, y=True, alpha=0.15)
+        # the two axes of an embedding have no meaning of their own
+        self.graph.getPlotItem().showGrid(x=False, y=False)
+        self.graph.hideAxis("bottom"); self.graph.hideAxis("left")
+        self.legend_label = QLabel(""); self.legend_label.setWordWrap(True)
         self._scatter = pg.ScatterPlotItem(hoverable=True)
+        self._scatter.sigClicked.connect(self._clicked)
         self._tip = pg.TextItem(color="k", fill=pg.mkBrush(255, 255, 220, 230), anchor=(0, 1))
         self._tip.setZValue(100); self._tip.hide()
         self.graph.scene().sigMouseMoved.connect(self._hover)
         self.mainArea.layout().addWidget(self.graph)
+        self.mainArea.layout().addWidget(self.legend_label)
 
         if not HAS_BIBLIUM:
             self.Error.no_biblium()
@@ -217,6 +239,8 @@ class OWEmbeddingLandscape(OWWidget):
             return
         coords, labels, method_used = result
         self._coords = coords; self._labels = labels
+        self._selected = set()
+        self.Outputs.selected_documents.send(None)
         self._render()
         n = len(coords)
         self.status_label.setText(f"Done — {n} docs ({method_used})")
@@ -232,18 +256,58 @@ class OWEmbeddingLandscape(OWWidget):
         M = out[["Title"]].astype(str).values
         self.Outputs.coordinates.send(Table.from_numpy(domain, X, metas=M))
 
-    def _render(self):
+    def _render(self, keep_view=False):
         self.graph.clear()
         spots = []
         for i in range(len(self._coords)):
             c = int(self._labels[i]) if self._labels is not None else 0
+            sel = i in self._selected
             spots.append({"pos": (self._coords[i, 0], self._coords[i, 1]), "data": i,
-                          "size": 9, "brush": pg.mkBrush(PALETTE[c % len(PALETTE)]),
-                          "pen": pg.mkPen("w", width=0.3)})
+                          "size": 12 if sel else 9,
+                          "brush": pg.mkBrush(PALETTE[c % len(PALETTE)]),
+                          "pen": pg.mkPen("k", width=1.6) if sel else pg.mkPen("w", width=0.3)})
         self._scatter.setData(spots)
         self.graph.addItem(self._scatter)
         self.graph.addItem(self._tip)
-        self.graph.getViewBox().autoRange()
+        if not keep_view:
+            self.graph.getViewBox().autoRange()
+        if self._labels is not None:
+            counts = {}
+            for c in self._labels:
+                counts[int(c)] = counts.get(int(c), 0) + 1
+            self.legend_label.setText("<b>Clusters:</b> " + "&nbsp;&nbsp;".join(
+                f'<span style="color:{PALETTE[c % len(PALETTE)]}">■</span> {c + 1} ({n})'
+                for c, n in sorted(counts.items())))
+
+    def _clicked(self, _scatter, pts, *_):
+        if not len(pts) or self._coords is None:
+            return
+        from AnyQt.QtWidgets import QApplication
+        i = pts[0].data()
+        if self.select_cluster and self._labels is not None:
+            picked = {k for k, c in enumerate(self._labels) if c == self._labels[i]}
+        else:
+            picked = {i}
+        if bool(QApplication.keyboardModifiers() & Qt.ControlModifier):
+            self._selected = (self._selected - picked) if picked <= self._selected \
+                else (self._selected | picked)
+        else:
+            self._selected = set() if self._selected == picked else picked
+        self._render(keep_view=True)
+        self._send_selected()
+
+    def _clear_selection(self):
+        self._selected = set()
+        if self._coords is not None:
+            self._render(keep_view=True)
+        self._send_selected()
+
+    def _send_selected(self):
+        rows = sorted(self._selected)
+        ok = (self._data is not None and rows and self._coords is not None
+              and len(self._coords) == len(self._data))
+        self.Outputs.selected_documents.send(self._data[rows] if ok else None)
+        self.status_label.setText(f"{len(rows)} documents selected" if rows else "")
 
     def _hover(self, p):
         if self._coords is None:

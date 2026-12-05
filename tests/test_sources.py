@@ -368,3 +368,220 @@ def test_combine_bundled_sample_files():
     narrow, _ = sources.combine_sources(files, key="doi", columns="intersection")
     assert len(narrow) == len(merged)
     assert set(narrow.columns) < set(merged.columns)
+
+
+# ------------------------------------------------------- standard columns --
+
+def test_web_of_science_columns_get_their_standard_names():
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame({"Authors or Inventors": ["Lang, XN; Li, L"],
+                       "Abstract / BHTD Critical Abstract": ["text"],
+                       "Title": ["t"]})
+    out, added = sources.add_standard_columns(df)
+    assert set(added) == {"Authors", "Abstract"}
+    assert out["Authors"][0] == "Lang, XN; Li, L" and out["Abstract"][0] == "text"
+    assert "Authors or Inventors" in out.columns          # the original stays
+
+
+def test_existing_standard_columns_are_left_alone():
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame({"Authors": ["A"], "Author full names": ["B"]})
+    out, added = sources.add_standard_columns(df)
+    assert added == [] and out["Authors"][0] == "A"
+
+
+# ---------------------------------------------------- reference details --
+
+class _Answer:
+    def __init__(self, status, payload=None):
+        self.status_code = status
+        self._payload = payload or {}
+
+    def json(self):
+        return self._payload
+
+
+def test_reference_details_are_fetched_with_the_key(monkeypatch):
+    monkeypatch.setenv(sources.OPENALEX_KEY_ENV, "k")
+    calls = []
+
+    def get(url, headers=None, timeout=None):
+        calls.append((url, headers))
+        return _Answer(200, {"results": [{
+            "id": "https://openalex.org/W1", "publication_year": 2001,
+            "primary_location": {"source": {"display_name": "Scientometrics"}},
+            "primary_topic": {"display_name": "Bibliometrics",
+                              "field": {"display_name": "Social Sciences"}},
+            "authorships": [{"institutions": [{"country_code": "SI"}]}]}]})
+
+    out = sources.fetch_reference_details(["https://openalex.org/W1", "W2", "x"], get=get)
+    assert out == {"W1": {"year": 2001, "source": "Scientometrics",
+                          "field": "Social Sciences", "topic": "Bibliometrics",
+                          "country": "SI"}}
+    assert calls[0][1] == {"Authorization": "Bearer k"}
+    assert "W1|W2" in calls[0][0]
+
+
+def test_a_refused_reference_request_is_reported_not_swallowed(monkeypatch):
+    monkeypatch.delenv(sources.OPENALEX_KEY_ENV, raising=False)
+    monkeypatch.setattr(sources, "stored_openalex_key", lambda: "")
+    with pytest.raises(RuntimeError):
+        sources.fetch_reference_details(["W1"], get=lambda *a, **k: _Answer(401))
+
+
+# ------------------------------------------------------------------- PDFs --
+
+@pytest.mark.parametrize("authors, expected", [
+    ("Lang, XN; Li, L", "Lang"), ("Lang X.; Li L.", "Lang"),
+    ("van Raan A.F.J.; Moed H.", "van Raan"), ("Xiaona Lang|Lu Li", "Lang"),
+    ("", ""), (None, ""),
+])
+def test_first_author_surname(authors, expected):
+    assert sources.first_author_surname(authors) == expected
+
+
+def test_pdf_file_name_is_safe_and_unique():
+    used = set()
+    a = sources.pdf_file_name("Lang, XN; Li, L", 2023.0, 'Effect of "X": a/b review?', used)
+    assert a == "Lang_2023_Effect of X a b review.pdf"
+    b = sources.pdf_file_name("Lang, XN", 2023, 'Effect of "X": a/b review?', used)
+    assert b == "Lang_2023_Effect of X a b review (2).pdf"
+    assert sources.pdf_file_name(None, None, None) == "document.pdf"
+    assert len(sources.pdf_file_name("A", 2020, "t" * 500)) <= 114
+
+
+class _File:
+    def __init__(self, status, content=b""):
+        self.status_code = status
+        self.content = content
+
+
+def test_only_real_pdfs_are_saved(tmp_path):
+    folder = str(tmp_path)
+    answers = {"good": _File(200, b"%PDF-1.7 ..."), "page": _File(200, b"<html>log in</html>"),
+               "gone": _File(404)}
+    items = [{"url": "good", "author": "Lang, X", "year": 2023, "title": "One"},
+             {"url": "page", "author": "Li, L", "year": 2022, "title": "Two"},
+             {"url": "gone", "author": "Feng, X", "year": 2021, "title": "Three"},
+             {"url": "", "author": "No, L", "year": 2020, "title": "Four"}]
+    seen = []
+    out = sources.download_pdfs(items, folder, progress=lambda i, n: seen.append((i, n)),
+                                get=lambda url, **kw: answers[url])
+    assert [o["status"] for o in out] == ["saved", "the link does not lead to a PDF file",
+                                          "HTTP 404", "no PDF link"]
+    assert out[0]["file"] == "Lang_2023_One.pdf" and os.listdir(folder) == ["Lang_2023_One.pdf"]
+    assert seen[-1] == (4, 4)
+    again = sources.download_pdfs(items[:1], folder, get=lambda url, **kw: answers[url])
+    assert again[0]["status"] == "already there"
+
+
+# --------------------------------------------------------------- synonyms --
+
+def test_synonyms_are_read_from_a_text_file(tmp_path):
+    path = os.path.join(str(tmp_path), "syn.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("# my synonyms\nmachine learning = ML\ne-government;egovernment\n\nbroken line\nx=\n")
+    assert sources.read_synonyms(path) == [("machine learning", "ML"),
+                                           ("e-government", "egovernment")]
+
+
+def test_synonyms_are_read_from_a_csv_file_with_a_header(tmp_path):
+    pytest.importorskip("pandas")
+    path = os.path.join(str(tmp_path), "syn.csv")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("old,new\nbibliometric analysis,bibliometrics\nAI,artificial intelligence\n")
+    assert sources.read_synonyms(path) == [("bibliometric analysis", "bibliometrics"),
+                                           ("AI", "artificial intelligence")]
+
+
+def test_loaded_synonyms_are_added_without_repeating_terms():
+    text = sources.merge_synonyms_text("AI = artificial intelligence",
+                                       [("ai", "something else"), ("ML", "machine learning")])
+    assert text == "AI = artificial intelligence\nML = machine learning"
+
+
+def test_several_files_of_one_database_count_as_one_source():
+    pytest.importorskip("biblium.merge")
+    scopus, wos = _frames()
+    part1, part2 = scopus.iloc[:2].copy(), scopus.iloc[1:].copy()   # "Beta study" in both
+    merged, report = sources.combine_sources(
+        [(part1, "Scopus"), (part2, "Scopus"), (wos, "Web of Science")], key="doi_title")
+    assert report["n_input"] == {"scopus": 4, "wos": 3}
+    assert len(merged) == 4                      # the same documents as with one file
+    assert set(merged["Source DB"]) <= {"scopus", "wos", "scopus; wos"}
+
+
+def test_two_files_of_one_database_alone_can_be_combined():
+    pytest.importorskip("biblium.merge")
+    scopus, _ = _frames()
+    merged, report = sources.combine_sources(
+        [(scopus.iloc[:2].copy(), "scopus"), (scopus.iloc[1:].copy(), "scopus")], key="doi_title")
+    assert len(merged) == 3 and report["n_removed"] == 1
+
+
+def test_pdf_urls_of_work_and_fallback_links(tmp_path):
+    work = {"best_oa_location": {"pdf_url": "https://a/1.pdf"},
+            "primary_location": {"pdf_url": None},
+            "locations": [{"pdf_url": "https://a/1.pdf"}, {"pdf_url": "https://b/2.pdf"}, None]}
+    assert sources.pdf_urls_of_work(work) == ["https://a/1.pdf", "https://b/2.pdf"]
+
+    class Answer:
+        def __init__(self, status, content=b"", data=None):
+            self.status_code, self.content, self._data = status, content, data
+
+        def json(self):
+            return self._data
+
+    def get(url, **kw):
+        if "unpaywall" in url:
+            return Answer(200, data={"best_oa_location": {"url_for_pdf": "https://c/3.pdf"},
+                                     "oa_locations": [{"url_for_pdf": "https://c/3.pdf"}]})
+        if url == "https://c/3.pdf":
+            return Answer(200, b"%PDF-1.7 data")
+        return Answer(200, b"<html>log in</html>")
+
+    assert sources.unpaywall_pdf_urls("10.1/x", "me@example.org", get=get) == ["https://c/3.pdf"]
+    assert sources.unpaywall_pdf_urls("10.1/x", "", get=get) == []
+    items = [{"url": "https://a/1.pdf", "urls": ["https://b/2.pdf"], "doi": "10.1/x",
+              "email": "me@example.org", "author": "Novak", "year": 2020, "title": "T"},
+             {"url": "https://a/1.pdf", "author": "Kos", "year": 2021, "title": "U"}]
+    out = sources.download_pdfs(items, str(tmp_path / "pdfs"), get=get)
+    assert out[0]["status"] == "saved" and out[0]["file"].endswith(".pdf")
+    assert out[1]["file"] == "" and "PDF" in out[1]["status"]
+
+
+def test_openalex_work_ids_from_any_notation():
+    f = sources.openalex_work_ids
+    assert f("https://openalex.org/W2741809807|https://openalex.org/W1234567") == ["W2741809807", "W1234567"]
+    assert f("w2741809807; W1234567; w2741809807") == ["W2741809807", "W1234567"]
+    assert f("['https://openalex.org/W11111', 'https://openalex.org/W22222']") == ["W11111", "W22222"]
+    assert f(None) == [] and f("Smith 2020, WoS, Web12") == []
+
+
+def test_reference_details_report_and_retry():
+    class Answer:
+        def __init__(self, status, results=None):
+            self.status_code, self._results = status, results or []
+
+        def json(self):
+            return {"results": self._results}
+
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            return Answer(429)
+        return Answer(200, [{"id": "https://openalex.org/W11111", "publication_year": 2020}])
+
+    import time as _time
+    old = _time.sleep
+    _time.sleep = lambda s: None
+    try:
+        report = {}
+        out = sources.fetch_reference_details(["w11111", "https://openalex.org/W22222"],
+                                              api_key="k", get=get, report=report)
+    finally:
+        _time.sleep = old
+    assert list(out) == ["W11111"] and len(calls) == 2
+    assert report["asked"] == 2 and report["received"] == 1 and report["key"] is True

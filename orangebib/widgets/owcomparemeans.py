@@ -124,6 +124,7 @@ class OWCompareMeans(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._result = None
@@ -182,10 +183,20 @@ class OWCompareMeans(OWWidget):
         self.summary_label.setWordWrap(True)
         sbox.layout().addWidget(self.summary_label)
 
-        dbox = gui.widgetBox(self.mainArea, "Descriptives")
+        from AnyQt.QtWidgets import QTabWidget
+        self.result_tabs = QTabWidget()
+        self.mainArea.layout().addWidget(self.result_tabs)
         self.desc_table = QTableWidget()
         self.desc_table.setMinimumHeight(260)
-        dbox.layout().addWidget(self.desc_table)
+        self.result_tabs.addTab(self.desc_table, "Descriptives")
+        self.tests_table = QTableWidget()
+        self.tests_table.setToolTip(
+            "Omnibus tests of the difference between groups (parametric and "
+            "non-parametric) and the test of equal variances.")
+        self.result_tabs.addTab(self.tests_table, "Statistical tests")
+        self.posthoc_table = QTableWidget()
+        self.posthoc_table.setToolTip("Pairwise comparisons with adjusted p-values.")
+        self.result_tabs.addTab(self.posthoc_table, "Post-hoc comparisons")
 
     def _on_multi_toggled(self, c):
         self.use_multi_binary = c
@@ -348,6 +359,8 @@ class OWCompareMeans(OWWidget):
         tests_df = self._tests_df(res)
         ph_df = self._post_hoc_df(res)
         self._fill_desc_table(desc_df)
+        self._fill_table(self.tests_table, tests_df)
+        self._fill_table(self.posthoc_table, ph_df)
         self.summary_label.setText(
             f"<b>{dep}</b> by <b>{grp}</b> — {res.n_groups} groups, "
             f"n={res.n_total}. Recommended: {res.recommended_test}.<br>"
@@ -415,7 +428,36 @@ class OWCompareMeans(OWWidget):
         self.Information.done("Multiple binary comparison")
         self._send(_df_to_table(desc_df), None, None)
 
+    def _fill_table(self, table, df):
+        if df is None or df.empty:
+            table.setRowCount(0); table.setColumnCount(0)
+            return
+        table.setColumnCount(len(df.columns))
+        table.setRowCount(len(df))
+        table.setHorizontalHeaderLabels([str(c) for c in df.columns])
+        for r in range(len(df)):
+            for c, col in enumerate(df.columns):
+                v = df.iloc[r, c]
+                if isinstance(v, (float, np.floating)):
+                    if v != v:
+                        txt = ""
+                    elif "p-" in str(col).lower() or str(col).lower().startswith("p"):
+                        txt = "< 0.001" if v < 0.001 else f"{v:.4f}"
+                    else:
+                        txt = f"{v:,.3f}"
+                else:
+                    txt = str(v)
+                item = QTableWidgetItem(txt)
+                if str(col) == "Significant" and txt == "yes":
+                    font = item.font(); font.setBold(True); item.setFont(font)
+                table.setItem(r, c, item)
+        table.resizeColumnsToContents()
+
     def _send(self, d, t, p):
+        if d is None and t is None and p is None:
+            for table in (getattr(self, "tests_table", None), getattr(self, "posthoc_table", None)):
+                if table is not None:
+                    table.setRowCount(0); table.setColumnCount(0)
         self.Outputs.descriptives.send(d)
         self.Outputs.tests.send(t)
         self.Outputs.post_hoc.send(p)

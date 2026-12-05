@@ -29,6 +29,7 @@ optional but raises the rate limit for large corpora.
 
 - **DOI column** — the column whose DOIs are matched on Semantic Scholar.
 - **API key (optional)** — a personal S2 API key; leave empty to use the public rate limit.
+- A preview table shows the enriched columns.
 
 **Actions:** `Enrich from Semantic Scholar` (start), `Cancel` (stop).
 

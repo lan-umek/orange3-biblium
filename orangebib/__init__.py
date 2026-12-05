@@ -5,7 +5,7 @@ Powered by Biblium 2.19+. Widgets degrade gracefully when biblium
 isn't installed (a fallback implementation is used where possible).
 """
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 from orangebib.base import (
     BaseBibliumWidget,

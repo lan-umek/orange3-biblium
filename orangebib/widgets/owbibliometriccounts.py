@@ -33,6 +33,8 @@ from Orange.widgets import gui, settings
 from Orange.widgets.widget import OWWidget, Input, Output, Msg
 from Orange.widgets.utils.widgetpreview import WidgetPreview
 
+from orangebib import counting
+
 # Try to import biblium
 try:
     from biblium import utilsbib
@@ -84,7 +86,7 @@ ENTITY_TYPES = {
         "columns": ["All Keywords", "Keywords", "keywords", "Processed Keywords"],
         "count_type": "list",
         "label": "Keyword",
-        "description": "All keywords combined",
+        "description": "Author and index keywords together (whichever the data have)",
     },
     "Affiliations": {
         "columns": ["Affiliations", "Affiliation", "affiliations", "C1"],
@@ -208,11 +210,13 @@ class OWBibliometricCounts(OWWidget):
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
         no_column = Msg("Column not found: {}")
+        no_keywords = Msg("The data have neither author nor index keywords")
         count_error = Msg("Counting error: {}")
     
     class Warning(OWWidget.Warning):
         empty_result = Msg("No items found for counting")
         sklearn_missing = Msg("sklearn not installed - text n-grams disabled")
+        no_growth = Msg("Growth rates not computed: {}")
     
     class Information(OWWidget.Information):
         counted = Msg("Counted {:,} unique items from {:,} records")
@@ -220,6 +224,7 @@ class OWBibliometricCounts(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -304,17 +309,22 @@ class OWBibliometricCounts(OWWidget):
         adv_box = gui.widgetBox(self.controlArea, "Advanced Options")
         self.normalize_check = QCheckBox("Normalize counts (fractions)")
         self.normalize_check.setChecked(self.normalize_counts)
-        self.normalize_check.toggled.connect(lambda c: setattr(self, 'normalize_counts', c))
+        self.normalize_check.toggled.connect(lambda c: self._on_option_toggled('normalize_counts', c))
         adv_box.layout().addWidget(self.normalize_check)
         
         self.cumulative_check = QCheckBox("Show cumulative percentage")
         self.cumulative_check.setChecked(self.show_cumulative)
-        self.cumulative_check.toggled.connect(lambda c: setattr(self, 'show_cumulative', c))
+        self.cumulative_check.toggled.connect(lambda c: self._on_option_toggled('show_cumulative', c))
         adv_box.layout().addWidget(self.cumulative_check)
         
+        self.normalize_check.setToolTip(
+            "Adds the column 'Normalized Count': the share of each item in the sum of the counts shown.")
         self.growth_check = QCheckBox("Compute growth rates")
+        self.growth_check.setToolTip(
+            "Adds three columns: documents in the last three years of the data, documents in the\n"
+            "three years before, and the change between the two periods in per cent.")
         self.growth_check.setChecked(self.compute_growth)
-        self.growth_check.toggled.connect(lambda c: setattr(self, 'compute_growth', c))
+        self.growth_check.toggled.connect(lambda c: self._on_option_toggled('compute_growth', c))
         adv_box.layout().addWidget(self.growth_check)
         
         # N-gram options
@@ -364,6 +374,12 @@ class OWBibliometricCounts(OWWidget):
         if self.auto_apply:
             self.commit()
     
+    def _on_option_toggled(self, name, checked):
+        """An option that adds or removes result columns: store it and recount."""
+        setattr(self, name, checked)
+        if self.auto_apply:
+            self.commit()
+
     def commit(self):
         """Perform the counting."""
         self._count()
@@ -663,6 +679,18 @@ class OWBibliometricCounts(OWWidget):
             self._update_results_display()
             return
         
+        # All keywords: use a combined column when the data have one, otherwise
+        # put author and index keywords together (whichever are present).
+        if self.entity_type == "All Keywords" and self._find_entity_column() is None:
+            combined = counting.combine_keywords(self._df)
+            if combined is None:
+                self.Error.no_keywords()
+                self.Outputs.counts.send(None)
+                self.Outputs.selected_data.send(None)
+                self._update_results_display()
+                return
+            self._df["All Keywords"] = combined
+
         # Find the column to count
         col = self._find_entity_column()
         if col is None:
@@ -727,6 +755,8 @@ class OWBibliometricCounts(OWWidget):
             
             # Add computed columns
             df = self._add_optional_columns(df)
+            if self.compute_growth:
+                df = self._add_growth_columns(df, col, count_type)
             
             self._counts_df = df
             
@@ -789,7 +819,7 @@ class OWBibliometricCounts(OWWidget):
         counts = Counter()
         for val in self._df[col].dropna():
             val_str = str(val).strip()
-            if val_str:
+            if val_str and not counting.is_placeholder(val_str):
                 counts[val_str] += 1
         return dict(counts)
     
@@ -805,10 +835,44 @@ class OWBibliometricCounts(OWWidget):
             else:
                 parts = [val_str.strip()] if val_str.strip() else []
             
-            for part in parts:
-                counts[part] += 1
+            # a document counts once per item; placeholders such as
+            # "undefined" (unresolved references) are not items
+            for part in set(parts):
+                if not counting.is_placeholder(part):
+                    counts[part] += 1
         
         return dict(counts)
+
+    def _add_growth_columns(self, df: pd.DataFrame, col: str, count_type: str) -> pd.DataFrame:
+        """Documents in the last three years, in the three before, and the change."""
+        year_col = counting.first_column(self._df.columns, counting.YEAR_COLUMNS)
+        if year_col is None:
+            self.Warning.no_growth("no publication year column")
+            return df
+        if count_type == "text":
+            self.Warning.no_growth("not available for n-grams")
+            return df
+        sep = self._get_separator(col) if count_type == "list" else None
+        doc_items = []
+        for val in self._df[col]:
+            if val is None or (isinstance(val, float) and np.isnan(val)):
+                doc_items.append([])
+            elif sep:
+                doc_items.append([p.strip() for p in str(val).split(sep) if p.strip()])
+            else:
+                doc_items.append([str(val).strip()])
+        try:
+            table, (p0, p1, r0, r1) = counting.entity_growth(doc_items, self._df[year_col])
+        except ValueError as e:
+            self.Warning.no_growth(str(e))
+            return df
+        label = df.columns[0]
+        prev_name, recent_name = f"Documents {p0}–{p1}", f"Documents {r0}–{r1}"
+        rows = [table.get(str(item), (0, 0, np.nan)) for item in df[label]]
+        df[prev_name] = [r[0] for r in rows]
+        df[recent_name] = [r[1] for r in rows]
+        df["Growth (%)"] = [r[2] for r in rows]
+        return df
     
     def _count_ngrams(self, col: str) -> Dict[str, int]:
         """Extract and count n-grams from text."""
@@ -947,7 +1011,9 @@ class OWBibliometricCounts(OWWidget):
         for i in range(len(preview)):
             for j, col in enumerate(preview.columns):
                 val = preview.iloc[i, j]
-                if isinstance(val, float):
+                if isinstance(val, float) and np.isnan(val):
+                    text = ""
+                elif isinstance(val, float):
                     if val == int(val):
                         text = f"{int(val):,}"
                     else:

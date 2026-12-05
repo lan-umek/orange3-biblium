@@ -32,6 +32,7 @@ domain-specific category word-lists.
 - **Extra stopwords (comma/space separated)** — additional terms to drop on top of the standard list.
 - **Specific categories to apply (comma sep)** — names of domain word-list categories (from the bundled stopword Excel) to remove as well.
 - **Options** — toggles for lemmatisation, lower-casing and the extended stopword list.
+- The specific stopword categories, the same as in Bibliographic Data, are ticked in a list.
 
 **Actions:** `…` (browse for a custom stopword Excel), `Process`.
 

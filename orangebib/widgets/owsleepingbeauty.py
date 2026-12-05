@@ -92,7 +92,7 @@ class OWSleepingBeauty(OWWidget):
         selected = Output("Selected", Table, doc="Selected sleeping beauties")
     
     # Settings - match Biblium's defaults from bibstats.py
-    min_beauty_coefficient = settings.Setting(30)
+    min_beauty_coefficient = settings.Setting(10)
     min_sleep_duration = settings.Setting(3)
     min_total_citations = settings.Setting(30)
     min_awakening_intensity = settings.Setting(1.5)
@@ -105,11 +105,16 @@ class OWSleepingBeauty(OWWidget):
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
         no_biblium = Msg("Biblium library required - install with: pip install biblium")
-        not_openalex = Msg("Data must be OpenAlex format (requires counts_by_year.year, Citations by Year columns)")
+        not_openalex = Msg("Yearly citation counts are missing. Use OpenAlex data, or pass the "
+                           "data through OpenAlex Enrichment with the field 'counts_by_year' "
+                           "ticked (column oa_counts_by_year).")
         compute_error = Msg("Computation error: {}")
     
     class Warning(OWWidget.Warning):
-        no_sleeping_beauties = Msg("No sleeping beauties found with current parameters")
+        no_sleeping_beauties = Msg(
+            "No sleeping beauties with these thresholds. OpenAlex gives yearly citations "
+            "only for about the last ten years, so try lower thresholds (B, sleep duration, "
+            "citations, awakening intensity).")
         few_results = Msg("Only {} sleeping beauties found")
     
     class Information(OWWidget.Information):
@@ -117,6 +122,7 @@ class OWSleepingBeauty(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -236,6 +242,7 @@ class OWSleepingBeauty(OWWidget):
         
         # Summary
         self.summary_label = QLabel("Load OpenAlex data with yearly citations to detect sleeping beauties")
+        self.summary_label.setWordWrap(True)
         self.summary_label.setStyleSheet("font-size: 14px; color: #6c757d;")
         main_layout.addWidget(self.summary_label)
         
@@ -331,18 +338,36 @@ class OWSleepingBeauty(OWWidget):
         # Convert to DataFrame
         self._df = self._table_to_df(data)
         
-        # Check for required OpenAlex columns that Biblium expects
+        # Biblium needs the yearly citations as 'counts_by_year.year' and
+        # 'Citations by Year'. Derive them from the OpenAlex enrichment
+        # (oa_counts_by_year) when they are missing, and repair them when a
+        # widget on the way changed their separator.
+        n_history = 0
+        try:
+            from orangebib.counting import add_timeseries_columns
+            self._df, n_history = add_timeseries_columns(self._df)
+        except Exception:  # noqa: BLE001
+            logger.exception("preparing the yearly citations failed")
         required_cols = ["counts_by_year.year", "Citations by Year"]
         missing = [c for c in required_cols if c not in self._df.columns]
-        
+
         if missing:
             self.Error.not_openalex()
             return
+        if n_history == 0:
+            self.Error.compute_error(
+                "No document has yearly citation counts. They come from OpenAlex: use "
+                "OpenAlex data, or pass the data through OpenAlex Enrichment with the "
+                "field 'counts_by_year' ticked.")
+            return
+        self._n_history = n_history
         
         # Create Biblium BiblioStats object
         try:
             self._bib = BiblioStats(df=self._df, db="oa")
-            self.summary_label.setText(f"Loaded {len(self._df)} papers - click Run Analysis")
+            self.summary_label.setText(
+                f"Loaded {len(self._df)} papers, {n_history} with yearly citation counts "
+                "- click Run Analysis")
         except Exception as e:
             self.Error.compute_error(f"Failed to initialize Biblium: {e}")
             return
@@ -351,14 +376,15 @@ class OWSleepingBeauty(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _clear_results(self):
@@ -398,6 +424,23 @@ class OWSleepingBeauty(OWWidget):
             if self._results_df is None or self._results_df.empty:
                 self.Warning.no_sleeping_beauties()
                 self._clear_results()
+                # say what the data would give, so that the thresholds can be
+                # set sensibly instead of by trial
+                try:
+                    every = self._bib.extract_sleeping_beauties(
+                        min_beauty_coefficient=0.0, min_sleep_years=0,
+                        min_total_citations=0, min_awakening_intensity=0.0,
+                        current_year=self.current_year)
+                    if every is not None and len(every):
+                        b = pd.to_numeric(every["beauty_coefficient"], errors="coerce")
+                        self.summary_label.setText(
+                            f"No paper passes all four thresholds. Of {len(every)} papers "
+                            f"with yearly citations, the highest beauty coefficient is "
+                            f"{b.max():.1f}; {int((b >= 10).sum())} papers have B ≥ 10 and "
+                            f"{int((b >= 5).sum())} have B ≥ 5. Lower 'Min Beauty "
+                            "Coefficient' (and the other thresholds) accordingly.")
+                except Exception:  # noqa: BLE001
+                    logger.exception("describing the beauty coefficients failed")
                 self._send_outputs(None)
                 return
             
@@ -506,6 +549,18 @@ class OWSleepingBeauty(OWWidget):
                                "publication_year"] if c in res.columns]
         d = df.copy()
         r = res.copy()
+        if "citation_history" in r.columns:
+            # yearly citations as text, so that Sleeping Beauty Plot can draw
+            # the trajectories from this output as well
+            import json
+
+            def _history(h):
+                if isinstance(h, dict):
+                    return json.dumps({str(k): (int(v) if v == v else 0) for k, v in h.items()})
+                return "" if h is None or (isinstance(h, float) and h != h) else str(h)
+
+            r["citation_history"] = r["citation_history"].map(_history)
+            sb_cols.append("citation_history")
         d["_k"] = d[title_col].astype(str).str.strip().str.lower()
         r["_k"] = r["title"].astype(str).str.strip().str.lower()
         r = r[["_k"] + sb_cols].rename(columns={c: f"sb_{c}" for c in sb_cols})

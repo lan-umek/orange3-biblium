@@ -25,5 +25,6 @@ complement to **Burst Detection**.
 - **Keywords column** — the field to analyse.
 - **Lookback (yrs)** — size of the recent window over which growth is measured.
 - **Top N** — number of hot topics to return.
+- The window of years ends at the last year of the data. The legend explains the trend classes.
 
 **Actions:** `Find Hot Topics`.

@@ -21,6 +21,8 @@ Tests the classic bibliometric distributions on your corpus:
 It plots the empirical distribution with the fitted theoretical curve and
 reports the estimated parameters and goodness of fit.
 
+For Bradford's law the three zones are drawn as coloured bands with the number of sources and articles in each, and the documents of a chosen zone can be sent on.
+
 ## Inputs
 
 - **Data** (`Table`) — bibliographic data.
@@ -29,6 +31,7 @@ reports the estimated parameters and goodness of fit.
 
 - **Results** (`Table`) — fitted parameters and fit statistics.
 - **Distribution** (`Table`) — the empirical frequency distribution.
+- **Zone Documents** (`Table`) — Bradford's law: the documents published in the sources of the chosen zone.
 
 ## Controls
 
@@ -37,5 +40,7 @@ reports the estimated parameters and goodness of fit.
 - **Show theoretical fit** — overlay the fitted curve.
 - **Use log-log scale** — plot on log-log axes (where the laws are linear).
 - **Show grid** — toggle grid lines.
+- **Show theoretical fit / Bradford zones** — the fitted curve, or for Bradford the three zones.
+- **Send documents of** — Bradford's law: the zone whose documents go to the output *Zone Documents*.
 
 **Actions:** `Analyze Law`.

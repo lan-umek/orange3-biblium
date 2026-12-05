@@ -181,6 +181,8 @@ class OWPAConcepts(OWWidget):
     use_numeric_labels = settings.Setting(True)
     selected_concepts = settings.Setting(["Weberian Bureaucracy", "New Public Management", "New Public Governance"])
     custom_concepts_path = settings.Setting("")
+    #: keywords the user changed, {concept: [keywords]}; saved with the workflow
+    concept_overrides = settings.Setting({})
     auto_apply = settings.Setting(True)
     
     want_main_area = True
@@ -200,10 +202,14 @@ class OWPAConcepts(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._pa_concepts: Dict[str, List[str]] = DEFAULT_PA_CONCEPTS.copy()
+        for concept, keywords in dict(self.concept_overrides or {}).items():
+            if keywords:
+                self._pa_concepts[concept] = list(keywords)
         self._results: Optional[pd.DataFrame] = None
         
         self._setup_control_area()
@@ -245,9 +251,25 @@ class OWPAConcepts(OWWidget):
         
         # Concept list with checkboxes
         self.concept_list = QListWidget()
-        self.concept_list.setSelectionMode(QAbstractItemView.NoSelection)
+        self.concept_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.concept_list.itemDoubleClicked.connect(lambda item: self._edit_concept(item))
         self._populate_concept_list()
         concept_box.layout().addWidget(self.concept_list)
+        hint = QLabel("Hover over a concept to see its keywords; double-click it "
+                      "(or use the button) to add or remove keywords.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #555; font-size: 11px;")
+        concept_box.layout().addWidget(hint)
+        edit_row = QHBoxLayout()
+        edit_btn = QPushButton("Edit keywords…")
+        edit_btn.clicked.connect(lambda: self._edit_concept(self.concept_list.currentItem()))
+        edit_row.addWidget(edit_btn)
+        save_btn = QPushButton("Save concepts…")
+        save_btn.setToolTip("Writes the concepts with their current keywords to a file "
+                            "that can be loaded again under Custom Concepts.")
+        save_btn.clicked.connect(self._save_concepts)
+        edit_row.addWidget(save_btn)
+        concept_box.layout().addLayout(edit_row)
         
         # Select All / None buttons
         btn_layout = QHBoxLayout()
@@ -320,7 +342,9 @@ class OWPAConcepts(OWWidget):
             item = QListWidgetItem()
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if concept in self.selected_concepts else Qt.Unchecked)
-            item.setText(f"{concept}  ({len(keywords)} keywords)")
+            changed = concept in (self.concept_overrides or {})
+            item.setText(f"{concept}  ({len(keywords)} keywords)" + ("  ✎" if changed else ""))
+            item.setToolTip(", ".join(keywords) + ("\n(keywords edited by you)" if changed else ""))
             item.setData(Qt.UserRole, concept)
             self.concept_list.addItem(item)
             self._concept_items[concept] = item
@@ -332,14 +356,15 @@ class OWPAConcepts(OWWidget):
         """Browse for custom PA concepts file."""
         filepath, _ = QFileDialog.getOpenFileName(
             self, "Load PA Concepts", "",
-            "Excel files (*.xlsx);;All files (*)"
+            "Concept files (*.xlsx *.csv);;All files (*)"
         )
         
         if not filepath:
             return
         
         try:
-            df = pd.read_excel(filepath)
+            df = pd.read_csv(filepath) if filepath.lower().endswith(".csv") \
+                else pd.read_excel(filepath)
             
             # Build concepts from columns
             new_concepts = {}
@@ -356,6 +381,7 @@ class OWPAConcepts(OWWidget):
                 return
             
             self._pa_concepts = new_concepts
+            self.concept_overrides = {}
             self.custom_concepts_path = filepath
             self.file_edit.setText(Path(filepath).name)
             
@@ -377,6 +403,7 @@ class OWPAConcepts(OWWidget):
     def _reset_concepts(self):
         """Reset to default PA concepts."""
         self._pa_concepts = DEFAULT_PA_CONCEPTS.copy()
+        self.concept_overrides = {}
         self.custom_concepts_path = ""
         self.file_edit.setText("(default)")
         
@@ -386,6 +413,64 @@ class OWPAConcepts(OWWidget):
         self.selected_concepts = list(DEFAULT_PA_CONCEPTS.keys())
         self._update_preview()
     
+    def _edit_concept(self, item):
+        """Edit the keywords of one concept (one keyword per line)."""
+        if item is None:
+            QMessageBox.information(self, "Edit keywords", "Click a concept in the list first.")
+            return
+        from AnyQt.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit
+        concept = item.data(Qt.UserRole)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Keywords of '{concept}'")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("One keyword or phrase per line. A document belongs to the "
+                             "concept when its text contains any of them."))
+        edit = QPlainTextEdit()
+        edit.setPlainText("\n".join(self._pa_concepts.get(concept, [])))
+        lay.addWidget(edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        dlg.resize(380, 420)
+        accepted = dlg.exec() if hasattr(dlg, "exec") else dlg.exec_()
+        if not accepted:
+            return
+        seen, keywords = set(), []
+        for line in edit.toPlainText().splitlines():
+            kw = line.strip()
+            if kw and kw.lower() not in seen:
+                seen.add(kw.lower())
+                keywords.append(kw)
+        if not keywords:
+            QMessageBox.warning(self, "Edit keywords", "A concept needs at least one keyword.")
+            return
+        self._pa_concepts[concept] = keywords
+        overrides = dict(self.concept_overrides or {})
+        overrides[concept] = keywords
+        self.concept_overrides = overrides
+        self.concept_list.itemChanged.disconnect()
+        self._populate_concept_list()
+        self._update_preview()
+        if self.auto_apply and self._df is not None:
+            self.commit()
+
+    def _save_concepts(self):
+        """Write the concepts (one column each) to an Excel or CSV file."""
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Save PA Concepts", "PA_concepts.xlsx",
+            "Excel files (*.xlsx);;CSV files (*.csv)")
+        if not filepath:
+            return
+        table = pd.DataFrame({c: pd.Series(k) for c, k in self._pa_concepts.items()})
+        try:
+            if filepath.lower().endswith(".csv"):
+                table.to_csv(filepath, index=False)
+            else:
+                table.to_excel(filepath, index=False)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Save Error", f"Could not save the file: {e}")
+
     def _setup_main_area(self):
         """Build main area."""
         main_layout = QVBoxLayout()
@@ -518,14 +603,15 @@ class OWPAConcepts(OWWidget):
             self.commit()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _clear_results(self):

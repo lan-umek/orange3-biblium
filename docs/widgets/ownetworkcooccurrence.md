@@ -17,6 +17,8 @@ collaboration, co-citation, or title/abstract n-grams — applies a thesaurus an
 filters, and emits node/edge tables plus an Orange `Network` object. Pair its
 **Edge Data** output with **Plot Bibliometric Network** to draw it.
 
+Connected to **Plot Bibliometric Network**, one link is enough: the node and the edge table each carry the whole network and its documents.
+
 ## Inputs
 - **Data** (`Table`) — bibliographic data.
 
@@ -34,5 +36,6 @@ filters, and emits node/edge tables plus an Orange `Network` object. Pair its
 - **Include / Exclude** (+ **Use regex**) — keep or drop specific entities.
 - **Normalize weights** — scale edge weights (association strength).
 - **Thesaurus / Synonyms** — merge variant terms (inline rules or **Load from Excel…**).
+- **Export network…** — Pajek (`.net`, `.clu`, `.vec`), GraphML, GEXF (Gephi) or CSV tables of nodes and edges.
 
 **Actions:** `Build Network`, `Load from Excel…`.

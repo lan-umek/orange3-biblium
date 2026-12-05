@@ -122,10 +122,9 @@ class DiversityWorker(QThread):
         df = df.copy()
 
         def _repipe(v):
-            if v is None or (isinstance(v, float) and v != v):
-                return ""
-            parts = [p.strip() for p in re.split(r"[|;]\s*", str(v)) if p.strip()]
-            return "|".join(parts)
+            # W123 identifiers, whatever separates them and however they are written
+            from orangebib.sources import openalex_work_ids
+            return "|".join(openalex_work_ids(v))
 
         df["referenced_works"] = df["oa_referenced_works"].map(_repipe)
         return df
@@ -134,6 +133,16 @@ class DiversityWorker(QThread):
         try:
             self.progress.emit(10, "Analyzing reference diversity...")
             df = self._prepare_refs(self._df)
+            # Biblium's own download sends no API key, which OpenAlex now
+            # requires; without one every metric stays 0. Use ours instead.
+            import biblium.reference_diversity as _rd
+            from orangebib import sources as _sources
+            self.report = {}
+
+            def _fetch(reference_ids, max_refs=100, verbose=False):
+                return _sources.fetch_reference_details(
+                    reference_ids, max_refs=max_refs, report=self.report)
+            _rd.fetch_reference_details_openalex = _fetch
             res = analyze_reference_diversity(
                 df,
                 use_openalex=self._use_openalex,
@@ -203,12 +212,21 @@ class OWReferenceDiversity(OWWidget):
             "References are OpenAlex IDs (oa_referenced_works). Enable "
             "'Enrich references via OpenAlex' to compute source/field "
             "diversity, otherwise most metrics stay 0.")
+        no_key = Msg(
+            "No OpenAlex API key is stored, and OpenAlex answers only with a key. "
+            "Enter it once in Bibliographic Data or OpenAlex Enrichment "
+            "(free at openalex.org/settings/api), then compute again.")
+        no_details = Msg(
+            "OpenAlex returned no details of the cited works, so the diversity "
+            "indices are 0. Check the OpenAlex API key (set it in Bibliographic "
+            "Data or OpenAlex Enrichment) and the internet connection.")
 
     class Information(OWWidget.Information):
         done = Msg("{}")
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._worker: Optional[DiversityWorker] = None
@@ -290,6 +308,11 @@ class OWReferenceDiversity(OWWidget):
         self._df = _table_to_df(data) if data is not None else None
         if data is None:
             self.Error.no_data()
+        elif ("referenced_works" not in self._df.columns
+              and "oa_referenced_works" in self._df.columns and not self.use_openalex):
+            # the references are OpenAlex identifiers only: their fields and
+            # sources have to be looked up, otherwise every index stays 0
+            self.oa_cb.setChecked(True)
 
     def _cancel(self):
         if self._worker is not None and self._worker.isRunning():
@@ -310,6 +333,13 @@ class OWReferenceDiversity(OWWidget):
                         and "oa_referenced_works" in self._df.columns)
         if only_oa_refs and not self.use_openalex:
             self.Warning.need_openalex()
+        if self.use_openalex:
+            try:
+                from orangebib.sources import openalex_key
+                if not openalex_key():
+                    self.Warning.no_key()
+            except Exception:  # noqa: BLE001
+                pass
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.progress_bar.setVisible(True)
@@ -349,6 +379,24 @@ class OWReferenceDiversity(OWWidget):
             f"Source: {res.data_source}.")
         self.status_label.setText(f"Done — {res.n_analyzed} papers")
         self.Information.done(f"Analyzed {res.n_analyzed} papers ({res.data_source})")
+        report = getattr(self._worker, "report", None) or {}
+        if self.use_openalex and report:
+            failed = ", ".join(f"{code} ×{n}" for code, n in (report.get("failed") or {}).items())
+            self.status_label.setText(
+                f"Done — {res.n_analyzed} papers. Cited works looked up in OpenAlex: "
+                f"{report.get('received', 0)} of {report.get('asked', 0)} found"
+                + (f"; failed requests: {failed}" if failed else "")
+                + ("" if report.get("key") else "; no API key was sent") + ".")
+        if self.use_openalex and res.n_analyzed and not report.get("asked"):
+            self.status_label.setText(
+                self.status_label.text() + " No OpenAlex identifiers (W…) were found in "
+                "the references column, so nothing could be looked up.")
+        if res.n_papers > res.n_analyzed and res.n_analyzed >= self.max_papers:
+            self.status_label.setText(
+                self.status_label.text() + f" Only the first {self.max_papers} papers with "
+                "references were analysed (see 'Max papers'); the others have no values.")
+        if self.use_openalex and res.data_source != "openalex" and res.n_analyzed:
+            self.Warning.no_details()
 
         annotated = None
         if add_diversity_to_dataframe is not None:

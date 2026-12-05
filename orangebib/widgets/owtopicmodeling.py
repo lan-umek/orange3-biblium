@@ -78,6 +78,28 @@ def _df_to_table(df: Optional[pd.DataFrame]) -> Optional[Table]:
     return Table.from_numpy(domain, X, metas=M)
 
 
+def _numbered_topics(topics_df):
+    """Topic labels as integers. Some models label topics "Topic 1", which
+    Biblium's summary and coherence helpers cannot convert to a number."""
+    import re
+    if topics_df is None or "Topic" not in topics_df.columns:
+        return topics_df
+    labels = list(pd.unique(topics_df["Topic"]))
+    mapping = {}
+    for label in labels:
+        if isinstance(label, (int, np.integer)):
+            mapping[label] = int(label)
+            continue
+        m = re.search(r"-?\d+", str(label))
+        mapping[label] = int(m.group()) if m else None
+    numbers = list(mapping.values())
+    if None in numbers or len(set(numbers)) != len(numbers):
+        mapping = {label: i + 1 for i, label in enumerate(labels)}
+    out = topics_df.copy()
+    out["Topic"] = out["Topic"].map(mapping).astype(int)
+    return out
+
+
 class OWTopicModeling(OWWidget):
     """LDA / NMF / LSA topic modeling of a text field."""
 
@@ -95,6 +117,8 @@ class OWTopicModeling(OWWidget):
         topics = Output("Topic Terms", Table, doc="Topic / Term / Weight")
         documents = Output("Document Topics", Table, doc="Per-document topic weights")
         summary = Output("Topic Summary", Table, doc="One row per topic")
+        selected = Output("Selected Topic Documents", Table,
+                          doc="Documents whose main topic is the topic chosen under View")
 
     text_source = settings.Setting("")
     model_type = settings.Setting(0)
@@ -115,13 +139,14 @@ class OWTopicModeling(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._df = None
         self._topics_df = None
         self._text_sources = {}
         if not HAS_TM:
             self.Error.no_tm()
 
-        box = gui.widgetBox(self.controlArea, "Text & model")
+        box = gui.widgetBox(self.controlArea, "Text && model")
         g = QGridLayout()
         g.addWidget(QLabel("Text:"), 0, 0)
         self.src_combo = QComboBox()
@@ -141,6 +166,9 @@ class OWTopicModeling(OWWidget):
         self.topic_combo.currentIndexChanged.connect(self._on_topic)
         vb.layout().addWidget(QLabel("Topic:"))
         vb.layout().addWidget(self.topic_combo)
+        self.sel_label = QLabel(""); self.sel_label.setWordWrap(True)
+        self.sel_label.setStyleSheet("color: #555;")
+        vb.layout().addWidget(self.sel_label)
         self.status = QLabel(""); self.status.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status)
         self.controlArea.layout().addStretch(1)
@@ -157,6 +185,9 @@ class OWTopicModeling(OWWidget):
     @Inputs.data
     def set_data(self, data):
         self._df = _table_to_df(data) if data is not None else None
+        self._data = data
+        self._doc_topics = None
+        self.Outputs.selected.send(None)
         self._fill_sources()
 
     def _fill_sources(self):
@@ -228,6 +259,7 @@ class OWTopicModeling(OWWidget):
             doc_topic, topics_df = topic_modeling(
                 work, text_column="_tm_text", model_type=MODELS[self.model_type],
                 n_topics=nt, max_topics=self.max_topics)
+            topics_df = _numbered_topics(topics_df)
             self._topics_df = topics_df
             try:
                 coh = compute_topic_coherence(work, "_tm_text", topics_df)
@@ -241,9 +273,21 @@ class OWTopicModeling(OWWidget):
                               "Coherence": round(float(coh.get(t, float("nan"))), 4)
                               if coh else float("nan")})
             summary_df = pd.DataFrame(srows)
+            # main topic of every document, as the topic's number
+            self._doc_topics = None
+            if "Topic" in doc_topic.columns and len(doc_topic) == len(self._df):
+                import re as _re
+
+                def _num(v):
+                    if isinstance(v, (int, np.integer)):
+                        return int(v)
+                    m = _re.search(r"-?\d+", str(v))
+                    return int(m.group()) if m else None
+                self._doc_topics = [_num(v) for v in doc_topic["Topic"]]
             self._fill_topic_combo(topics_df)
             self._fill_summary(summary_df)
             self._redraw()
+            self._send_selected()
             # outputs
             self.Outputs.topics.send(_df_to_table(topics_df))
             doc_out = doc_topic.drop(columns=["_tm_text"], errors="ignore")
@@ -271,6 +315,22 @@ class OWTopicModeling(OWWidget):
     def _on_topic(self, idx):
         self.sel_topic = max(0, idx)
         self._redraw()
+        self._send_selected()
+
+    def _send_selected(self):
+        """Documents whose main topic is the one chosen in the combo."""
+        topic = self.topic_combo.currentData()
+        data = getattr(self, "_data", None)
+        topics = getattr(self, "_doc_topics", None)
+        if data is None or topics is None or topic is None or len(topics) != len(data):
+            self.Outputs.selected.send(None)
+            self.sel_label.setText("")
+            return
+        rows = [i for i, t in enumerate(topics) if t is not None and int(t) == int(topic)]
+        self.sel_label.setText(
+            f"{len(rows)} documents have this as their main topic; they are sent to "
+            "'Selected Topic Documents'.")
+        self.Outputs.selected.send(data[rows] if rows else None)
 
     def _redraw(self):
         self.terms_plot.clear()

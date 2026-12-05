@@ -354,7 +354,7 @@ class OWBibliometricStats(OWWidget):
     
     # Settings - Options
     top_n = settings.Setting(50)
-    depth = settings.Setting("Core (H-index, citations)")
+    stats_depth = settings.Setting("Core (H-index, citations)")
     
     # Settings - Filtering
     include_items = settings.Setting("")
@@ -390,6 +390,7 @@ class OWBibliometricStats(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -438,8 +439,8 @@ class OWBibliometricStats(OWWidget):
         options_layout.addWidget(QLabel("Depth:"), 1, 0)
         self.depth_combo = QComboBox()
         self.depth_combo.addItems(list(DEPTH_LEVELS.keys()))
-        self.depth_combo.setCurrentText(self.depth)
-        self.depth_combo.currentTextChanged.connect(lambda d: setattr(self, 'depth', d))
+        self.depth_combo.setCurrentText(self.stats_depth)
+        self.depth_combo.currentTextChanged.connect(lambda d: setattr(self, 'stats_depth', d))
         options_layout.addWidget(self.depth_combo, 1, 1)
         
         options_box.layout().addLayout(options_layout)
@@ -745,17 +746,18 @@ class OWBibliometricStats(OWWidget):
         self.entity_combo.blockSignals(False)
 
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         
         return pd.DataFrame(data)
     
@@ -955,7 +957,7 @@ class OWBibliometricStats(OWWidget):
                 return
             
             # Get depth mode
-            mode = DEPTH_LEVELS.get(self.depth, "core")
+            mode = DEPTH_LEVELS.get(self.stats_depth, "core")
             
             # Get entity label and value type
             entity_label = entity_config.get("label", "Item")
@@ -1359,7 +1361,7 @@ class OWBibliometricStats(OWWidget):
             f"<b>Entities analyzed:</b> {len(self._stats_df)}<br>"
             f"<b>Total documents:</b> {n_docs:,}<br>"
             f"<b>Total citations:</b> {total_cites:,}<br>"
-            f"<b>Depth:</b> {self.depth}"
+            f"<b>Depth:</b> {self.stats_depth}"
         )
         self.summary_label.setText(summary)
     
@@ -1368,7 +1370,7 @@ class OWBibliometricStats(OWWidget):
         self.report_items([
             ("Entity type", self.entity_type),
             ("Top N", self.top_n),
-            ("Depth", self.depth),
+            ("Depth", self.stats_depth),
             ("Geographic filter", self.country_filter or "None"),
         ])
         

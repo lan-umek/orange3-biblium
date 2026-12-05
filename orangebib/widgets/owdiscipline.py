@@ -148,6 +148,7 @@ class OWDiscipline(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._df = None
         if not HAS_DISC:
             self.Error.no_disc()
@@ -169,6 +170,8 @@ class OWDiscipline(OWWidget):
                      sendSelectedValue=False)
         self.status = QLabel(""); self.status.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(self.controlArea.layout(), self, lambda: self.tabs.currentWidget(), "discipline_analysis")
         self.controlArea.layout().addStretch(1)
 
         self.tabs = QTabWidget()

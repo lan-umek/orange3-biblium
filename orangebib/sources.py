@@ -223,6 +223,376 @@ def openalex_auth_error(status_code: int, has_key: bool) -> Optional[str]:
     return f"HTTP {status_code}: {OPENALEX_KEY_HINT}"
 
 
+#: Standard column -> names under which some databases deliver the same field.
+#: Web of Science, for one, arrives without "Authors" and "Abstract": Biblium
+#: names its AU field "Authors or Inventors" and AB "Abstract / BHTD Critical
+#: Abstract", and widgets that look for the standard names find nothing.
+STANDARD_COLUMN_ALIASES: Dict[str, List[str]] = {
+    "Authors": ["Authors or Inventors", "Author full names", "Author Full Names", "AU", "AF"],
+    "Abstract": ["Abstract / BHTD Critical Abstract", "AB"],
+    "Title": ["Article Title", "TI"],
+    "Source title": ["Source Title", "SO"],
+    "Year": ["Publication Year", "PY"],
+    "Cited by": ["Times Cited Count", "Times Cited, All Databases", "TC"],
+    "Author Keywords": ["Author Keywords; Descriptors", "DE"],
+    "Index Keywords": ["Keywords; Identifying Codes", "Keywords Plus", "ID"],
+    "References": ["Cited References", "CR"],
+    "Document Type": ["DT"],
+}
+
+
+def add_standard_columns(df):
+    """Add the standard column names a table lacks, as copies of the columns
+    that hold the same field under another name. Existing columns are left
+    untouched. Returns the (same) table and the list of columns added."""
+    added = []
+    if df is None:
+        return df, added
+    for standard, aliases in STANDARD_COLUMN_ALIASES.items():
+        if standard in df.columns:
+            continue
+        for alias in aliases:
+            if alias in df.columns and df[alias].notna().any():
+                df[standard] = df[alias]
+                added.append(standard)
+                break
+    return df, added
+
+
+def parse_reference_work(work: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """Id and the details Biblium's reference-diversity analysis needs
+    (year, source, field, topic, country) from one OpenAlex work record."""
+    work_id = str(work.get("id") or "").rsplit("/", 1)[-1]
+    loc = work.get("primary_location") or {}
+    source = (loc.get("source") or {}).get("display_name") or ""
+    topic = work.get("primary_topic") or {}
+    field = (topic.get("field") or {}).get("display_name") or ""
+    country = ""
+    for auth in work.get("authorships") or []:
+        insts = auth.get("institutions") or []
+        if insts and insts[0].get("country_code"):
+            country = insts[0]["country_code"]
+            break
+    return work_id, {"year": work.get("publication_year") or 0, "source": source,
+                     "field": field, "topic": topic.get("display_name") or "",
+                     "country": country}
+
+
+def openalex_work_ids(value) -> List[str]:
+    """OpenAlex work identifiers found in a cell, as W123 (capital W, no
+    address), in order and without repeats. Works whatever separates them:
+    '|', ';', ',', or a list written out with brackets and quotes."""
+    import re
+    if value is None or (isinstance(value, float) and value != value):
+        return []
+    if isinstance(value, (list, tuple, set)):
+        value = " ".join(str(v) for v in value)
+    out: List[str] = []
+    seen = set()
+    for m in re.finditer(r"(?<![A-Za-z0-9])[Ww](\d+)(?![A-Za-z0-9])", str(value)):
+        work = "W" + m.group(1)
+        if work not in seen:
+            seen.add(work)
+            out.append(work)
+    return out
+
+
+def fetch_reference_details(reference_ids, max_refs: int = 100, verbose: bool = False,
+                            api_key: Optional[str] = None, get=None,
+                            report: Optional[Dict[str, Any]] = None
+                            ) -> Dict[str, Dict[str, Any]]:
+    """Details of referenced works from OpenAlex, sent with the API key.
+
+    A replacement for ``biblium.reference_diversity.fetch_reference_details_openalex``
+    (same arguments and result), which sends no key and therefore gets no
+    answer since OpenAlex made the key compulsory. A refused request raises
+    RuntimeError with an explanation instead of returning nothing.
+    """
+    import time
+    if get is None:
+        import requests
+        get = requests.get
+    key = openalex_key(api_key)
+    ids: List[str] = []
+    for r in list(reference_ids)[:max_refs]:
+        ids += openalex_work_ids(r)
+    ids = list(dict.fromkeys(ids))
+    out: Dict[str, Dict[str, Any]] = {}
+    if report is not None:
+        report["asked"] = report.get("asked", 0) + len(ids)
+        report.setdefault("failed", {})
+        report["key"] = bool(key)
+    for i in range(0, len(ids), 50):
+        batch = ids[i:i + 50]
+        url = ("https://api.openalex.org/works?filter=openalex_id:" + "|".join(batch)
+               + f"&per-page={len(batch)}"
+               + "&select=id,publication_year,primary_location,primary_topic,authorships")
+        response = None
+        for attempt in range(3):            # wait and retry when asked to slow down
+            response = get(url, headers=openalex_headers(key), timeout=30)
+            if response.status_code != 429:
+                break
+            time.sleep(2 * (attempt + 1))
+        auth_error = openalex_auth_error(response.status_code, bool(key))
+        if auth_error:
+            raise RuntimeError(auth_error)
+        if response.status_code == 200:
+            for work in response.json().get("results", []):
+                work_id, details = parse_reference_work(work)
+                if work_id:
+                    out[work_id] = details
+        elif report is not None:
+            code = f"HTTP {response.status_code}"
+            report["failed"][code] = report["failed"].get(code, 0) + 1
+        time.sleep(0.1)
+    if report is not None:
+        report["received"] = report.get("received", 0) + len(out)
+    return out
+
+
+# -----------------------------------------------------------------------------
+# Stopword categories
+# -----------------------------------------------------------------------------
+
+def read_stopword_categories(path: str) -> Dict[str, List[str]]:
+    """Categories of the sheet "specific" of a Biblium stopwords file, as
+    {category: [words]} in the order of the file; {} when the file has no
+    such sheet. The first column holds the category, the second the word
+    (columns named Category and Stopword/Word/Term are recognised)."""
+    import pandas as pd
+    try:
+        sheet = pd.read_excel(path, sheet_name="specific")
+    except Exception:  # noqa: BLE001 - no such file or sheet
+        return {}
+    if sheet.shape[1] < 2:
+        return {}
+    cat_col = "Category" if "Category" in sheet.columns else sheet.columns[0]
+    word_col = next((c for c in ("Stopword", "Word", "Term") if c in sheet.columns), None)
+    if word_col is None:
+        word_col = next(c for c in sheet.columns if c != cat_col)
+    out: Dict[str, List[str]] = {}
+    for cat, word in zip(sheet[cat_col], sheet[word_col]):
+        if pd.isna(cat) or pd.isna(word):
+            continue
+        out.setdefault(str(cat).strip(), []).append(str(word).strip().lower())
+    return out
+
+
+# -----------------------------------------------------------------------------
+# Synonyms from a file
+# -----------------------------------------------------------------------------
+
+def read_synonyms(path: str) -> List[Tuple[str, str]]:
+    """Pairs (term, replacement) from a file prepared by the user.
+
+    A spreadsheet (.xlsx, .xls) or a .csv file has the term in its first
+    column and the replacement in the second; a header row is recognised by
+    the words old/new, term/replacement, from/to, keyword/synonym and
+    skipped. Any other file is read as text with one pair per line,
+    ``term=replacement`` (also ``term;replacement`` or a tab between them).
+    Empty lines, lines starting with # and incomplete pairs are ignored.
+    """
+    header_words = {"old", "new", "term", "replacement", "from", "to", "keyword",
+                    "synonym", "original", "replace", "variant", "canonical"}
+    pairs: List[Tuple[str, str]] = []
+    low = path.lower()
+    if low.endswith((".xlsx", ".xls", ".csv")):
+        import pandas as pd
+        if low.endswith(".csv"):
+            table = pd.read_csv(path, header=None, dtype=str, sep=None, engine="python")
+        else:
+            table = pd.read_excel(path, header=None, dtype=str)
+        rows = [(r[0], r[1]) for r in table.itertuples(index=False) if len(r) >= 2]
+    else:
+        rows = []
+        with open(path, encoding="utf-8-sig") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                for sep in ("=", "\t", ";"):
+                    if sep in line:
+                        old, new = line.split(sep, 1)
+                        rows.append((old, new))
+                        break
+    for i, (old, new) in enumerate(rows):
+        old = "" if old is None else str(old).strip()
+        new = "" if new is None else str(new).strip()
+        if not old or not new or old.lower() == "nan" or new.lower() == "nan":
+            continue
+        if i == 0 and old.lower() in header_words and new.lower() in header_words:
+            continue
+        pairs.append((old, new))
+    return pairs
+
+
+def merge_synonyms_text(text: str, pairs: Sequence[Tuple[str, str]]) -> str:
+    """The synonyms box (one ``term=replacement`` per line) with ``pairs``
+    added; a term that is already there keeps its line."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    have = {ln.split("=", 1)[0].strip().lower() for ln in lines if "=" in ln}
+    for old, new in pairs:
+        if old.lower() not in have:
+            lines.append(f"{old} = {new}")
+            have.add(old.lower())
+    return "\n".join(lines)
+
+
+# -----------------------------------------------------------------------------
+# Open-access PDFs
+# -----------------------------------------------------------------------------
+
+def first_author_surname(authors) -> str:
+    """Surname of the first author of an author field ("Lang, XN; Li, L",
+    "Lang X.; Li L.", "Xiaona Lang|Lu Li"); '' when there is none."""
+    if authors is None:
+        return ""
+    text = str(authors).strip()
+    if not text or text.lower() in ("nan", "none"):
+        return ""
+    for sep in ("||", "|", ";"):
+        if sep in text:
+            text = text.split(sep)[0].strip()
+            break
+    if "," in text:                      # "Lang, XN"
+        return text.split(",")[0].strip()
+    parts = text.split()
+    if len(parts) > 1 and (len(parts[-1].replace(".", "")) <= 3 and parts[-1].replace(".", "").isupper()):
+        return " ".join(parts[:-1])      # "Lang X." / "van Raan A.F.J."
+    return parts[-1] if parts else ""    # "Xiaona Lang"
+
+
+def pdf_file_name(author, year, title, used=None, max_length: int = 110) -> str:
+    """File name "Surname_Year_Title.pdf" that is valid on Windows, macOS and
+    Linux and not yet in ``used`` (a set of lower-case names, updated here)."""
+    def clean(text):
+        text = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", str(text or ""))
+        return re.sub(r"\s+", " ", text).strip(" .")
+
+    surname = clean(first_author_surname(author))
+    try:
+        year_text = str(int(float(year)))
+    except (TypeError, ValueError):
+        year_text = ""
+    parts = [p for p in (surname, year_text, clean(title)) if p]
+    stem = ("_".join(parts) or "document")[:max_length].rstrip(" ._")
+    name, n = f"{stem}.pdf", 1
+    if used is not None:
+        while name.lower() in used:
+            n += 1
+            name = f"{stem} ({n}).pdf"
+        used.add(name.lower())
+    return name
+
+
+def download_pdf(url: str, path: str, get=None, timeout: int = 60) -> Tuple[bool, str]:
+    """Save the PDF at ``url`` to ``path``. Returns (True, "") or (False, why).
+    A page that is not a PDF (a landing page, a log-in form) is not saved."""
+    if not url:
+        return False, "no PDF link"
+    if get is None:
+        import requests
+        get = requests.get
+    try:
+        response = get(url, timeout=timeout,
+                       headers={"User-Agent": "Orange3-Biblium (open-access PDF download)"})
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}"
+    if response.status_code != 200:
+        return False, f"HTTP {response.status_code}"
+    content = response.content or b""
+    if not content[:1024].lstrip().startswith(b"%PDF"):
+        return False, "the link does not lead to a PDF file"
+    with open(path, "wb") as handle:
+        handle.write(content)
+    return True, ""
+
+
+def pdf_urls_of_work(work: Dict[str, Any]) -> List[str]:
+    """All PDF links OpenAlex lists for a work, the best open-access copy
+    first, without repeats."""
+    urls: List[str] = []
+    places = [work.get("best_oa_location"), work.get("primary_location")]
+    places += list(work.get("locations") or [])
+    for place in places:
+        url = (place or {}).get("pdf_url")
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def unpaywall_pdf_urls(doi: str, email: str, get=None, timeout: int = 30) -> List[str]:
+    """PDF links Unpaywall lists for a DOI ([] when it knows none or cannot be
+    reached). Unpaywall is free and asks only for an e-mail address."""
+    doi = str(doi or "").strip()
+    email = str(email or "").strip()
+    if not doi or "@" not in email:
+        return []
+    if get is None:
+        import requests
+        get = requests.get
+    try:
+        response = get(f"https://api.unpaywall.org/v2/{doi}", params={"email": email},
+                       timeout=timeout)
+        if response.status_code != 200:
+            return []
+        data = response.json() or {}
+    except Exception:  # noqa: BLE001
+        return []
+    urls: List[str] = []
+    for place in [data.get("best_oa_location")] + list(data.get("oa_locations") or []):
+        url = (place or {}).get("url_for_pdf")
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def download_pdfs(items, folder: str, progress=None, stop=None, get=None) -> List[Dict[str, Any]]:
+    """Download open-access PDFs into ``folder``.
+
+    ``items`` are dicts with "url" and, for the file name, "author", "year"
+    and "title". Returns one dict per item with "file" (name, '' on failure)
+    and "status" ("saved", "already there" or the reason of the failure).
+    Files that exist are not downloaded again.
+    """
+    os.makedirs(folder, exist_ok=True)
+    used = set()
+    out = []
+    items = list(items)
+    for i, item in enumerate(items):
+        if stop is not None and stop():
+            break
+        name = pdf_file_name(item.get("author"), item.get("year"), item.get("title"), used)
+        path = os.path.join(folder, name)
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            out.append({"file": name, "status": "already there"})
+        else:
+            # the best link first, then the other open-access copies, then
+            # (with an e-mail address) the copies Unpaywall knows about
+            urls = [u for u in [item.get("url")] + list(item.get("urls") or []) if u]
+            ok, why = False, "no PDF link"
+            tried = set()
+            for url in urls:
+                if url in tried:
+                    continue
+                tried.add(url)
+                ok, why = download_pdf(url, path, get=get)
+                if ok:
+                    break
+            if not ok and item.get("doi") and item.get("email"):
+                for url in unpaywall_pdf_urls(item["doi"], item["email"], get=get):
+                    if url in tried:
+                        continue
+                    tried.add(url)
+                    ok, why = download_pdf(url, path, get=get)
+                    if ok:
+                        break
+            out.append({"file": name if ok else "", "status": "saved" if ok else why})
+        if progress is not None:
+            progress(i + 1, len(items))
+    return out
+
+
 # -----------------------------------------------------------------------------
 # Domain datasets (the catalogue of biblium.datasets)
 # -----------------------------------------------------------------------------
@@ -447,7 +817,33 @@ def combine_sources(sources: Sequence[Tuple[Any, str]], key: str = "doi",
             f"(installed: {biblium_version() or 'none'}). "
             f"Upgrade with: pip install -U biblium"
         ) from exc
-    return combine_databases(pairs, key=key, columns=columns, **kwargs)
+    return combine_databases(_one_source_per_database(pairs), key=key, columns=columns, **kwargs)
+
+
+def _one_source_per_database(pairs):
+    """Several files of the same database (a search exported in parts, or two
+    searches) are put together first, so that every database enters the
+    comparison once and the report counts its records as one source."""
+    grouped: Dict[str, List[Any]] = {}
+    for item, db in pairs:
+        grouped.setdefault(db, []).append(item)
+    if all(len(items) == 1 for items in grouped.values()):
+        return pairs
+    import pandas as pd
+    out = []
+    for db, items in grouped.items():
+        if len(items) == 1:
+            out.append((items[0], db))
+            continue
+        frames = []
+        for item in items:
+            if isinstance(item, pd.DataFrame):
+                frames.append(item)
+            else:
+                from biblium import readbib  # noqa: PLC0415
+                frames.append(readbib.read_bibfile(str(item), db))
+        out.append((pd.concat(frames, ignore_index=True, sort=False), db))
+    return out
 
 
 def merge_summary(report: Dict[str, Any]) -> str:

@@ -146,6 +146,7 @@ class OWTextPreprocess(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -176,11 +177,23 @@ class OWTextPreprocess(OWWidget):
         self.extra_edit.textChanged.connect(
             lambda: setattr(self, "extra_stopwords", self.extra_edit.toPlainText()))
         sbox.layout().addWidget(self.extra_edit)
-        sbox.layout().addWidget(QLabel("Specific categories to apply (comma sep):"))
+        cat_label = QLabel(
+            "Specific categories to apply (the same as in Bibliographic Data; "
+            "hover over a category to see its words):")
+        cat_label.setWordWrap(True)
+        sbox.layout().addWidget(cat_label)
+        from AnyQt.QtWidgets import QListWidget
+        self.cat_list = QListWidget()
+        self.cat_list.setMaximumHeight(170)
+        self.cat_list.itemChanged.connect(self._on_category_changed)
+        sbox.layout().addWidget(self.cat_list)
+        # kept for stopword files without categories, and for old workflows
         self.cat_edit = QLineEdit(self.exclude_categories)
-        self.cat_edit.setPlaceholderText("e.g. methods, generic")
+        self.cat_edit.setPlaceholderText("categories, comma separated")
         self.cat_edit.textChanged.connect(lambda t: setattr(self, "exclude_categories", t))
         sbox.layout().addWidget(self.cat_edit)
+        self.file_edit.editingFinished.connect(self._fill_categories)
+        self._fill_categories()
 
         obox = gui.widgetBox(self.controlArea, "Options")
         self.rn_cb = QCheckBox("Remove numbers"); self.rn_cb.setChecked(self.remove_numbers)
@@ -209,6 +222,38 @@ class OWTextPreprocess(OWWidget):
         if path:
             self.stopwords_file = path
             self.file_edit.setText(path)
+            self._fill_categories()
+
+    def _fill_categories(self):
+        """Tick-list of the categories in the stopwords file; the categories
+        named in the setting are ticked."""
+        from AnyQt.QtWidgets import QListWidgetItem
+        from orangebib import sources as bibsources
+        wanted = {c.lower() for c in self._parse_list(self.exclude_categories)}
+        cats = bibsources.read_stopword_categories(self.stopwords_file.strip()) \
+            if self.stopwords_file.strip() else {}
+        self.cat_list.blockSignals(True)
+        self.cat_list.clear()
+        for cat, words in cats.items():
+            item = QListWidgetItem(f"{cat} ({len(words)} terms)")
+            item.setData(Qt.UserRole, cat)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if cat.lower() in wanted else Qt.Unchecked)
+            item.setToolTip(", ".join(sorted(words)[:60]) + (", …" if len(words) > 60 else ""))
+            self.cat_list.addItem(item)
+        self.cat_list.blockSignals(False)
+        # with a list to tick, the text field is not needed
+        self.cat_list.setVisible(bool(cats))
+        self.cat_edit.setVisible(not cats)
+
+    def _on_category_changed(self, _item):
+        chosen = [self.cat_list.item(i).data(Qt.UserRole)
+                  for i in range(self.cat_list.count())
+                  if self.cat_list.item(i).checkState() == Qt.Checked]
+        self.exclude_categories = ", ".join(chosen)
+        self.cat_edit.blockSignals(True)
+        self.cat_edit.setText(self.exclude_categories)
+        self.cat_edit.blockSignals(False)
 
     @Inputs.data
     def set_data(self, data):
@@ -250,7 +295,7 @@ class OWTextPreprocess(OWWidget):
         if not col or col not in self._df.columns:
             self.Error.no_data(); return
         extra = self._parse_list(self.extra_edit.toPlainText())
-        cats = self._parse_list(self.cat_edit.text())
+        cats = self._parse_list(self.exclude_categories)
         self.run_btn.setEnabled(False)
         self.progress_bar.setVisible(True); self.progress_bar.setRange(0, 0)
         self.status_label.setText("Starting...")

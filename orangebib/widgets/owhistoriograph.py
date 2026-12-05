@@ -54,11 +54,12 @@ except Exception:  # noqa: BLE001
 
 
 def _table_to_df(table: Optional[Table]) -> pd.DataFrame:
+    from orangebib.base import decode_column as _decode_column
     if table is None or len(table) == 0:
         return pd.DataFrame()
     data = {}
     for var in list(table.domain.attributes) + list(table.domain.class_vars) + list(table.domain.metas):
-        data[var.name] = table.get_column(var)
+        data[var.name] = _decode_column(table, var)
     return pd.DataFrame(data)
 
 
@@ -104,6 +105,7 @@ class OWHistoriograph(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._G = None
@@ -140,6 +142,11 @@ class OWHistoriograph(OWWidget):
             b.clicked.connect(lambda _=False, k=kind: self._export_pajek(k))
             row.addWidget(b)
         ebox.layout().addLayout(row)
+        bother = QPushButton("Other formats… (GraphML, GEXF, CSV)")
+        bother.clicked.connect(self._export_other)
+        ebox.layout().addWidget(bother)
+        from orangebib.plotexport import add_save_image_button
+        add_save_image_button(ebox.layout(), self, lambda: self.graph, "historiograph")
 
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
@@ -186,19 +193,34 @@ class OWHistoriograph(OWWidget):
         is_oa = any(("openalex" in str(c).lower() or c in
                      ("referenced_works", "oa_referenced_works"))
                     for c in df.columns)
+        oa_graph = None
+        self._build_note = ""
         if is_oa:
             try:
                 G, _ = build_openalex_citation_network(
                     df, keep_largest_component=False, verbose=False)
                 if G.number_of_edges() > 0:
                     return G
+                oa_graph = G
             except Exception as exc:  # noqa: BLE001
                 logger.warning("OpenAlex historiograph build failed: %s", exc)
+                self._build_note = str(exc)
         title = self._detect("Title", "TI", "title", "display_name")
-        ref = self._detect("References", "Cited References", "CR",
-                           "oa_referenced_works", "referenced_works")
+        # text references only: OpenAlex ids cannot be matched against titles
+        ref = self._detect("References", "Cited References", "CR")
         idc = self._detect("EID", "DOI", "UT", "id", "unique-id", "Doc ID")
         if not title or not ref:
+            if oa_graph is not None and oa_graph.number_of_nodes():
+                # the documents are known, they just do not cite one another
+                return oa_graph
+            if not self._build_note:
+                has_oa_refs = self._detect("oa_referenced_works", "referenced_works")
+                self._build_note = (
+                    "the documents have OpenAlex references but no OpenAlex work id"
+                    if has_oa_refs else
+                    "the data have no references. Export cited references from "
+                    "Scopus or Web of Science, or run OpenAlex Enrichment with "
+                    "'referenced_works' ticked")
             return None
         if not idc:
             df = df.copy(); df["_doc_id"] = [f"D{i}" for i in range(len(df))]
@@ -220,8 +242,9 @@ class OWHistoriograph(OWWidget):
             return
         G = self._build_graph()
         if G is None or G.number_of_nodes() == 0:
-            self.Error.build_failed("Could not build a citation network "
-                                    "(need references + titles/DOIs).")
+            note = getattr(self, "_build_note", "")
+            self.Error.build_failed("Could not build a citation network: "
+                                    + (note or "need references and titles or DOIs") + ".")
             self._G = None; self._redraw(); return
         # local citation score = in-degree (cited within the corpus)
         for n in G.nodes():
@@ -389,6 +412,28 @@ class OWHistoriograph(OWWidget):
             if hit and i < len(self._data):
                 idx.append(i)
         self.Outputs.selected.send(self._data[idx] if idx else None)
+
+
+    def _export_other(self):
+        """GraphML, GEXF (Gephi) or CSV, with the properties of the documents."""
+        G = getattr(self, "_G", None)
+        if G is None or G.number_of_nodes() == 0:
+            return
+        from orangebib import netexport
+        from AnyQt.QtWidgets import QFileDialog as _QFileDialog
+        path, chosen = _QFileDialog.getSaveFileName(
+            self, "Export network", "historiograph",
+            ";;".join(label for label, ext in netexport.FORMATS if ext != ".net"))
+        if not path:
+            return
+        import os
+        if not os.path.splitext(path)[1]:
+            path += next((ext for label, ext in netexport.FORMATS if label == chosen), ".graphml")
+        try:
+            netexport.export_graph(path, G)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("network export failed")
+            self.Error.build_failed(f"Export failed: {exc}")
 
     def _export_pajek(self, kind):
         if self._G is None or self._G.number_of_nodes() == 0:

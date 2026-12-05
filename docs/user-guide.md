@@ -125,7 +125,7 @@ Biblium widget shows exactly what it produced.
   updated.
 - Export the tables behind every figure you publish.
 - For a published study, install fixed versions, for example
-  `pip install Orange3-Biblium==0.4.0`.
+  `pip install Orange3-Biblium==0.5.0`.
 
 ### When something stops working
 

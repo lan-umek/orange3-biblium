@@ -88,9 +88,21 @@ class DTMWorker(QThread):
     def run(self):
         try:
             self.progress.emit("Fitting topic models...")
-            res = analyze_dynamic_topics(
-                self._df, text_column=self._tc, year_column=self._yc,
-                method="sequential_lda", n_topics=self._n, period_size=self._ps)
+            # Biblium fits the models with all processor cores, for which
+            # scikit-learn starts worker processes. Inside Orange (a GUI
+            # program, here in a background thread) those processes can be
+            # killed on start, which ends in TerminatedWorkerError. Threads
+            # do the same work without separate processes.
+            import contextlib
+            try:
+                from joblib import parallel_backend
+                backend = parallel_backend("threading")
+            except Exception:  # noqa: BLE001
+                backend = contextlib.nullcontext()
+            with backend:
+                res = analyze_dynamic_topics(
+                    self._df, text_column=self._tc, year_column=self._yc,
+                    method="sequential_lda", n_topics=self._n, period_size=self._ps)
             topics = []
             for tid, evo in (res.topic_evolutions or {}).items():
                 topics.append({
@@ -143,6 +155,7 @@ class OWDynamicTopics(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None

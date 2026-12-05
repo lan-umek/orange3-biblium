@@ -116,6 +116,7 @@ class OWDeduplicate(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._dfs = {1: None, 2: None, 3: None}
 
         if not HAS_DEDUP:
@@ -134,6 +135,16 @@ class OWDeduplicate(OWWidget):
         box.layout().addLayout(g)
         gui.checkBox(box, self, "use_title_matching",
                      "Also match by normalised title", callback=self._maybe_run)
+        note = QLabel(
+            "Records are matched in two steps. First by DOI, which is exact. "
+            "Then, if the box above is ticked, the records that are still "
+            "unmatched (no DOI, or a DOI that occurs once) are compared by "
+            "title, ignoring case, punctuation and spacing. The title step "
+            "finds the same work exported by databases that record its DOI "
+            "differently or not at all.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #555;")
+        box.layout().addWidget(note)
         gui.comboBox(box, self, "action", items=ACTIONS, label="Action:",
                      orientation="horizontal", sendSelectedValue=False,
                      callback=self._maybe_run)

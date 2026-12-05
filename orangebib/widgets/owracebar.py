@@ -9,6 +9,7 @@ changes.
 """
 
 import logging
+import re
 from collections import defaultdict
 from typing import Optional, List
 
@@ -81,8 +82,10 @@ class OWRaceBar(OWWidget):
     column_name = settings.Setting("")
     top_n = settings.Setting(10)
     cumulative = settings.Setting(True)
-    metric = settings.Setting("Documents")
+    # not "metric": that name is a method of every Qt widget (QPaintDevice.metric)
+    race_metric = settings.Setting("Documents")
     interval = settings.Setting(700)
+    color_items = settings.Setting(True)
 
     want_main_area = True
     resizing_enabled = True
@@ -96,6 +99,7 @@ class OWRaceBar(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._years: List[int] = []
@@ -128,7 +132,7 @@ class OWRaceBar(OWWidget):
 
         grid.addWidget(QLabel("Metric:"), 1, 0)
         self.metric_combo = QComboBox(); self.metric_combo.addItems(self.METRICS)
-        self.metric_combo.setCurrentText(self.metric)
+        self.metric_combo.setCurrentText(self.race_metric)
         self.metric_combo.currentTextChanged.connect(self._on_metric_changed)
         grid.addWidget(self.metric_combo, 1, 1)
 
@@ -143,6 +147,15 @@ class OWRaceBar(OWWidget):
         self.cum_cb.setChecked(self.cumulative)
         self.cum_cb.toggled.connect(self._on_cum_changed)
         box.layout().addWidget(self.cum_cb)
+
+        self.color_cb = QCheckBox("One colour per item")
+        self.color_cb.setToolTip(
+            "An item keeps its colour through all years, which makes it easier to follow\n"
+            "as it moves up and down the ranking. The colours carry no other meaning;\n"
+            "untick the box to draw all bars in one colour.")
+        self.color_cb.setChecked(self.color_items)
+        self.color_cb.toggled.connect(self._on_color_changed)
+        box.layout().addWidget(self.color_cb)
 
         pbox = gui.widgetBox(self.controlArea, "Playback")
         row = QHBoxLayout()
@@ -207,7 +220,18 @@ class OWRaceBar(OWWidget):
             if cl == "year" or cl.startswith("doi"):
                 continue
             if any(k in cl for k in ENTITY_PATTERNS):
+                # counts and identifiers (countries_distinct_count, author ids) are
+                # not items to race
+                if pd.api.types.is_numeric_dtype(self._df[c]) or \
+                        re.search(r"(^|_)n_|\bcounts?\b|_counts?($|_)|(^|[ _])ids?\b|\bid\(s\)", cl):
+                    continue
                 out.append(c)
+        try:        # the columns that list several items per document come first
+            from orangebib.counting import network_entity_columns
+            listed = [c for c in network_entity_columns(self._df)]
+            out = listed + [c for c in out if c not in listed]
+        except Exception:  # noqa: BLE001
+            pass
         return out
 
     def _year_col(self):
@@ -304,7 +328,8 @@ class OWRaceBar(OWWidget):
         data = list(reversed(data))  # largest on top
         ys = list(range(len(data)))
         widths = [v for _, v in data]
-        brushes = [pg.mkBrush(self._colors.get(e, "#888")) for e, _ in data]
+        brushes = [pg.mkBrush(self._colors.get(e, "#888") if self.color_items else "#4a90d9")
+                   for e, _ in data]
         bar = pg.BarGraphItem(x0=0, y=ys, height=0.7, width=widths, brushes=brushes)
         self.graph.addItem(bar)
         maxv = max(widths) if widths else 1
@@ -407,7 +432,7 @@ class OWRaceBar(OWWidget):
         self._prepare()
 
     def _on_metric_changed(self, t):
-        self.metric = t
+        self.race_metric = t
         self._prepare()
 
     def _on_topn_changed(self, v):
@@ -417,6 +442,10 @@ class OWRaceBar(OWWidget):
     def _on_cum_changed(self, c):
         self.cumulative = c
         self._prepare()
+
+    def _on_color_changed(self, c):
+        self.color_items = c
+        self._render()
 
     def onDeleteWidget(self):
         self._timer.stop()

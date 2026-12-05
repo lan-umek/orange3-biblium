@@ -597,6 +597,7 @@ class OWBibliographicData(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[pd.DataFrame] = None
         self._worker: Optional[FetchWorker] = None
         self._current_file: Optional[str] = None
@@ -675,6 +676,57 @@ class OWBibliographicData(OWWidget):
         self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
     
+    @staticmethod
+    def _scrollable(tab: QWidget) -> QScrollArea:
+        """The page of a tab inside a scroll area, so that all of it can be
+        reached when the window is lower than the page."""
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setWidget(tab)
+        return area
+
+    def _show_category_words(self, cat):
+        """List the stopwords of one category in a small window."""
+        from AnyQt.QtWidgets import QDialog, QDialogButtonBox
+        words = sorted(self._specific_stopwords.get(cat, []))
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{cat} — {len(words)} terms")
+        lay = QVBoxLayout(dlg)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText("\n".join(words))
+        lay.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dlg.reject)
+        buttons.accepted.connect(dlg.accept)
+        lay.addWidget(buttons)
+        dlg.resize(360, 460)
+        dlg.exec() if hasattr(dlg, "exec") else dlg.exec_()
+
+    def _load_synonyms_file(self):
+        """Add synonyms from a file prepared by the user to the box."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Synonyms file", "",
+            "Synonyms (*.txt *.csv *.xlsx *.xls);;All files (*)")
+        if not path:
+            return
+        try:
+            pairs = bibsources.read_synonyms(path)
+        except Exception as e:  # noqa: BLE001
+            self.Error.load_error(f"Could not read the synonyms file: {e}")
+            return
+        if not pairs:
+            self.status_label.setText("No synonyms found in the file")
+            return
+        self.synonyms_text = bibsources.merge_synonyms_text(self.synonyms_text, pairs)
+        for e in self._synonyms_edits:
+            e.blockSignals(True)
+            e.setPlainText(self.synonyms_text)
+            e.blockSignals(False)
+        self.status_label.setText(f"{len(pairs)} synonyms read from {os.path.basename(path)}")
+
     def _create_preprocessing_group(self) -> QGroupBox:
         """Create preprocessing options."""
         group = QGroupBox("Preprocessing Options")
@@ -729,7 +781,7 @@ class OWBibliographicData(OWWidget):
             
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
-            scroll.setMaximumHeight(100)
+            scroll.setMaximumHeight(170)
             scroll.setFrameShape(QFrame.NoFrame)
             
             cat_widget = QWidget()
@@ -741,7 +793,18 @@ class OWBibliographicData(OWWidget):
                 cb = QCheckBox(f"{cat} ({len(words)} terms)")
                 cb.setChecked(cat in self.selected_categories)
                 cb.toggled.connect(lambda checked, c=cat: self._on_category_toggled(c, checked))
-                cat_layout.addWidget(cb)
+                # what is in the category: a sample on hover, all words on click
+                sample = ", ".join(sorted(words)[:40])
+                cb.setToolTip(sample + (", …" if len(words) > 40 else ""))
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(cb, 1)
+                show = QPushButton("Show")
+                show.setFixedWidth(52)
+                show.setToolTip(f"List the {len(words)} terms of this category")
+                show.clicked.connect(lambda _=False, c=cat: self._show_category_words(c))
+                row.addWidget(show)
+                cat_layout.addLayout(row)
                 if cat not in self._category_checkboxes:
                     self._category_checkboxes[cat] = []
                 self._category_checkboxes[cat].append(cb)
@@ -788,10 +851,20 @@ class OWBibliographicData(OWWidget):
         self._extra_stopwords_edits.append(extra_edit)
         
         # Synonyms
-        layout.addWidget(QLabel("Synonyms (old=new):"))
+        syn_row = QHBoxLayout()
+        syn_row.addWidget(QLabel("Synonyms (old=new, one per line):"))
+        syn_row.addStretch()
+        syn_load = QPushButton("Load from file…")
+        syn_load.setToolTip(
+            "Adds synonyms from your own file to the box below.\n"
+            "Text file: one pair per line, old=new.\n"
+            "Spreadsheet (.xlsx) or .csv: the term in the first column, its replacement in the second.")
+        syn_load.clicked.connect(self._load_synonyms_file)
+        syn_row.addWidget(syn_load)
+        layout.addLayout(syn_row)
         syn_edit = QPlainTextEdit()
         syn_edit.setPlainText(self.synonyms_text)
-        syn_edit.setMaximumHeight(50)
+        syn_edit.setMaximumHeight(70)
         syn_edit.setPlaceholderText("machine learning=ML")
         syn_edit.textChanged.connect(self._on_synonyms_changed)
         layout.addWidget(syn_edit)
@@ -986,7 +1059,7 @@ class OWBibliographicData(OWWidget):
         layout.addWidget(self.load_btn)
         
         layout.addStretch()
-        self.tabs.addTab(tab, "📂 Load Data")
+        self.tabs.addTab(self._scrollable(tab), "📂 Load Data")
     
     def _create_api_tab(self):
         """Create API tab."""
@@ -1132,12 +1205,13 @@ class OWBibliographicData(OWWidget):
         layout.addWidget(self.fetch_btn)
         
         layout.addStretch()
-        self.tabs.addTab(tab, "🌐 API")
+        self.tabs.addTab(self._scrollable(tab), "🌐 API")
     
     # ------------------------------------------------------------------
     # Combine exports from several databases (biblium.merge, Biblium 2.19.1)
     # ------------------------------------------------------------------
-    N_MERGE_ROWS = 6
+    N_MERGE_ROWS = 6          # rows shown to begin with
+    MAX_MERGE_ROWS = 40
     
     def _create_merge_tab(self):
         """Create the Combine Databases tab."""
@@ -1148,14 +1222,15 @@ class OWBibliographicData(OWWidget):
         info = QLabel(
             "Combine exports of the <b>same search from several databases</b> "
             "into one de-duplicated dataset. Choose a file and its database "
-            "in two or more rows.")
+            "in two or more rows. Several files of the same database (a search "
+            "exported in parts) are allowed; they are put together first.")
         info.setWordWrap(True)
         layout.addWidget(info)
         
         # Stored settings -> exactly N_MERGE_ROWS [path, database] pairs.
         labels = list(bibsources.MERGE_DATABASES)
         rows = []
-        for item in list(self.merge_sources or [])[:self.N_MERGE_ROWS]:
+        for item in list(self.merge_sources or [])[:self.MAX_MERGE_ROWS]:
             try:
                 path, label = str(item[0] or ""), str(item[1] or "")
             except (TypeError, IndexError):
@@ -1167,39 +1242,19 @@ class OWBibliographicData(OWWidget):
         
         src_group = QGroupBox("Sources")
         grid = QGridLayout(src_group)
+        self._merge_grid = grid
         self._merge_db_combos = []
         self._merge_file_edits = []
         for i, (path, label) in enumerate(rows):
-            combo = QComboBox()
-            combo.addItems(labels)
-            if label in labels:
-                combo.setCurrentText(label)
-            else:
-                self.merge_sources[i][1] = combo.currentText()
-            combo.currentTextChanged.connect(
-                lambda text, i=i: self._on_merge_db_changed(i, text))
-            grid.addWidget(combo, i, 0)
-            self._merge_db_combos.append(combo)
-            
-            edit = QLineEdit()
-            edit.setReadOnly(True)
-            edit.setPlaceholderText("No file selected...")
-            edit.setText(path)
-            edit.setToolTip(path)
-            grid.addWidget(edit, i, 1)
-            self._merge_file_edits.append(edit)
-            
-            browse = QPushButton("Browse...")
-            browse.clicked.connect(lambda _=False, i=i: self._browse_merge_file(i))
-            grid.addWidget(browse, i, 2)
-            
-            clear = QPushButton("✕")
-            clear.setFixedWidth(28)
-            clear.setToolTip("Remove this source")
-            clear.clicked.connect(lambda _=False, i=i: self._set_merge_file(i, ""))
-            grid.addWidget(clear, i, 3)
+            self._add_merge_row(i, path, label)
         grid.setColumnStretch(1, 1)
         layout.addWidget(src_group)
+        add_row = QPushButton("+ Add another source")
+        add_row.setToolTip("Adds a row for one more file")
+        add_row.clicked.connect(self._append_merge_row)
+        layout.addWidget(add_row)
+        self._merge_add_btn = add_row
+
         
         opt_group = QGroupBox("Matching")
         opt = QGridLayout(opt_group)
@@ -1248,8 +1303,52 @@ class OWBibliographicData(OWWidget):
         layout.addWidget(self.merge_btn)
         
         layout.addStretch()
-        self.tabs.addTab(tab, "🔗 Combine")
+        self.tabs.addTab(self._scrollable(tab), "🔗 Combine")
     
+    def _add_merge_row(self, i, path, label):
+        """One row of the Sources box: database, file, Browse, remove."""
+        labels = list(bibsources.MERGE_DATABASES)
+        grid = self._merge_grid
+        combo = QComboBox()
+        combo.addItems(labels)
+        if label in labels:
+            combo.setCurrentText(label)
+        else:
+            self.merge_sources[i][1] = combo.currentText()
+        combo.currentTextChanged.connect(
+            lambda text, i=i: self._on_merge_db_changed(i, text))
+        grid.addWidget(combo, i, 0)
+        self._merge_db_combos.append(combo)
+
+        edit = QLineEdit()
+        edit.setReadOnly(True)
+        edit.setPlaceholderText("No file selected...")
+        edit.setText(path)
+        edit.setToolTip(path)
+        grid.addWidget(edit, i, 1)
+        self._merge_file_edits.append(edit)
+
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(lambda _=False, i=i: self._browse_merge_file(i))
+        grid.addWidget(browse, i, 2)
+
+        clear = QPushButton("✕")
+        clear.setFixedWidth(28)
+        clear.setToolTip("Remove this source")
+        clear.clicked.connect(lambda _=False, i=i: self._set_merge_file(i, ""))
+        grid.addWidget(clear, i, 3)
+
+    def _append_merge_row(self):
+        """A further row, with the database of the last row preselected."""
+        i = len(self.merge_sources)
+        if i >= self.MAX_MERGE_ROWS:
+            return
+        last = self.merge_sources[-1][1] if self.merge_sources else ""
+        self.merge_sources = list(self.merge_sources) + [["", last]]
+        self._add_merge_row(i, "", last)
+        if len(self.merge_sources) >= self.MAX_MERGE_ROWS:
+            self._merge_add_btn.setEnabled(False)
+
     def _on_merge_db_changed(self, row, text):
         self.merge_sources[row][1] = text
     
@@ -1468,7 +1567,7 @@ class OWBibliographicData(OWWidget):
         layout.addWidget(self.sicris_btn)
 
         layout.addStretch()
-        self.tabs.addTab(tab, "🇸🇮 SICRIS")
+        self.tabs.addTab(self._scrollable(tab), "🇸🇮 SICRIS")
 
     def _fetch_sicris(self):
         """Fetch a personal bibliography from SICRIS / COBISS."""
@@ -1708,6 +1807,8 @@ class OWBibliographicData(OWWidget):
             return df
         
         # First, extract countries from affiliations if needed
+        # standard column names for databases that use other ones (WoS)
+        df, _ = bibsources.add_standard_columns(df)
         df = self._extract_countries_from_affiliations(df)
         
         # All keyword-like columns we normalize (author AND index keywords,

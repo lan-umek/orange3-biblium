@@ -26,5 +26,6 @@ Omitted: this widget cannot be captured head-less. See it live in Orange.
 - **Top N** — number of bars shown each frame.
 - **Cumulative** — accumulate values over years vs per-year values.
 - **Speed (ms)** — frame interval of the animation.
+- Option to draw all bars in one colour.
 
 **Actions:** `▶ Play`, `⟲` (restart), `⬇ Export animation (GIF)`.

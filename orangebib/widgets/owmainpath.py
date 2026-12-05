@@ -119,6 +119,21 @@ class MainPathWorker(QThread):
                                              node_data=node_data, verbose=False)
             # main path documents
             path = res.global_main_path or []
+            try:        # the whole citation network, for export
+                on_path = set(path)
+                for nid in G.nodes():
+                    nd = node_data.get(nid, {})
+                    G.nodes[nid]["title"] = nd.get("title") or str(nid)
+                    year = nd.get("year")
+                    try:
+                        if year is not None and year == year:
+                            G.nodes[nid]["year"] = float(year)
+                    except (TypeError, ValueError):
+                        pass
+                    G.nodes[nid]["main_path"] = 1 if nid in on_path else 0
+                self.graph_export = G
+            except Exception:  # noqa: BLE001
+                self.graph_export = None
             rows = []
             for rank, nid in enumerate(path, 1):
                 nd = node_data.get(nid, {})
@@ -171,6 +186,7 @@ class OWMainPath(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -200,6 +216,10 @@ class OWMainPath(OWWidget):
         self.controlArea.layout().addWidget(self.progress_bar)
         self.status_label = QLabel(""); self.status_label.setWordWrap(True)
         self.controlArea.layout().addWidget(self.status_label)
+        from orangebib.plotexport import add_export_network_button, add_save_image_button
+        add_export_network_button(self.controlArea.layout(), self, self._export_network,
+                                  "main_path_network")
+        add_save_image_button(self.controlArea.layout(), self, lambda: self.graph, "main_path")
         self.controlArea.layout().addStretch(1)
 
         self.graph = pg.PlotWidget(background="w")
@@ -269,12 +289,23 @@ class OWMainPath(OWWidget):
             self.Error.compute_error(error or "unknown error")
             self.Outputs.main_path.send(None); self.Outputs.stats.send(None)
             return
+        self._graph_export = getattr(self._worker, "graph_export", None)
         self._render(path_df)
         n = len(path_df)
         self.status_label.setText(f"Done — {n} documents on main path")
         self.Information.done(n)
         self.Outputs.main_path.send(_df_to_table(path_df))
         self.Outputs.stats.send(_df_to_table(stats))
+
+    def _export_network(self, path):
+        """The citation network among the documents; the attribute main_path
+        (1/0) marks the documents on the main path (a partition in Pajek)."""
+        G = getattr(self, "_graph_export", None)
+        if G is None:
+            return []
+        from orangebib import netexport
+        groups = {n: int(G.nodes[n].get("main_path", 0)) for n in G.nodes()}
+        return netexport.export_graph(path, G, groups=groups)
 
     def _render(self, path_df):
         self.graph.clear()

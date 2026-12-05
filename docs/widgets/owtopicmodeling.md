@@ -24,6 +24,7 @@ static, whole-corpus complement to **Dynamic Topic Models** (over time) and to
 - **Topic Terms** (`Table`) — Topic / Term / Weight.
 - **Document Topics** (`Table`) — per-document topic weights.
 - **Topic Summary** (`Table`) — one row per topic (top terms + coherence).
+- **Selected Topic Documents** (`Table`) — Documents whose main topic is the topic chosen under View.
 
 ## Controls
 - **Text** — the text source (Abstract / Title / Title+Abstract / Author Keywords).
@@ -32,5 +33,6 @@ static, whole-corpus complement to **Dynamic Topic Models** (over time) and to
 - **Max topics (auto)** — the upper bound when auto-selecting.
 - **Top terms shown** — number of terms listed/plotted per topic.
 - **Topic** *(View)* — which topic's top-term bar chart to display.
+- **Topic** (View) — the documents whose main topic is the chosen one go to *Selected Topic Documents*.
 
 **Actions:** `Run`.

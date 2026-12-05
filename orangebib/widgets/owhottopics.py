@@ -81,10 +81,13 @@ class HotWorker(QThread):
 
     def run(self):
         try:
-            out = predict_hot_topics(
+            # computed here and not by Biblium's predict_hot_topics, whose
+            # window ends today: a corpus that stops earlier then has no
+            # recent documents and every bar has length zero
+            from orangebib import trends
+            out = trends.hot_topics(
                 self._df, keywords_col=self._kw, year_col=self._year,
-                citations_col=self._cit, lookback_years=self._lb,
-                top_n=self._top, verbose=False)
+                lookback_years=self._lb, top_n=self._top)
             self.finished.emit(out, "")
         except Exception as exc:  # noqa: BLE001
             logger.exception("hot topics failed")
@@ -125,6 +128,7 @@ class OWHotTopics(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._worker = None
@@ -158,6 +162,19 @@ class OWHotTopics(OWWidget):
         self.graph = pg.PlotWidget(background="w")
         self.graph.getPlotItem().showGrid(x=False, y=False, alpha=0.2)
         self.mainArea.layout().addWidget(self.graph)
+        self.legend_label = QLabel("")
+        self.mainArea.layout().addWidget(self.legend_label)
+        about = QLabel(
+            "<b>What this shows.</b> Keywords ranked by how fast they have been gaining "
+            "ground in the last years of the data (the look-back period ends with the "
+            "last publication year). <i>Growth rate</i> is the yearly change in "
+            "documents relative to the yearly average; <i>momentum</i> compares the "
+            "last two years with the years before; the <i>hot score</i> combines the "
+            "two with the number of documents. Keywords with fewer than 5 documents in "
+            "the period are left out. All values are in the output table.")
+        about.setWordWrap(True)
+        about.setStyleSheet("color: #555;")
+        self.mainArea.layout().addWidget(about)
 
         if not HAS_BIBLIUM:
             self.Error.no_biblium()
@@ -227,20 +244,23 @@ class OWHotTopics(OWWidget):
 
     def _render(self, out):
         self.graph.clear()
-        label_col = out.columns[0]
-        num_cols = [c for c in out.columns if pd.api.types.is_numeric_dtype(out[c])]
-        if not num_cols:
-            return
-        val_col = num_cols[-1]
-        d = out.head(15).reset_index(drop=True)
+        from orangebib import trends
+        label_col, val_col = "Keyword", "Hot score"
+        # hottest topic on top; one colour per kind of trend
+        d = out.head(20).iloc[::-1].reset_index(drop=True)
         ys = list(range(len(d)))
-        bar = pg.BarGraphItem(x0=0, y=ys, height=0.6,
-                              width=list(pd.to_numeric(d[val_col], errors="coerce").fillna(0)),
-                              brush=pg.mkBrush("#e8743b"))
+        widths = list(pd.to_numeric(d[val_col], errors="coerce").fillna(0))
+        brushes = [pg.mkBrush(trends.TREND_COLORS.get(t, "#8a8a8a")) for t in d["Trend"]]
+        bar = pg.BarGraphItem(x0=0, y=ys, height=0.6, width=widths, brushes=brushes,
+                              pen=pg.mkPen("#555", width=0.5))
         self.graph.addItem(bar)
         self.graph.getAxis("left").setTicks([[(i, str(d.iloc[i][label_col])[:28]) for i in ys]])
-        self.graph.setLabel("bottom", str(val_col))
+        period = str(d["Period"].iloc[0]) if len(d) else ""
+        self.graph.setLabel("bottom", f"Hot score ({period})")
         self.graph.setYRange(-1, len(d))
+        present = [t for t in trends.TREND_ORDER if t in set(d["Trend"])]
+        self.legend_label.setText("  ".join(
+            f'<span style="color:{trends.TREND_COLORS[t]}">■</span> {t}' for t in present))
 
     def onDeleteWidget(self):
         if self._worker is not None and self._worker.isRunning():

@@ -532,6 +532,7 @@ class OWProductionPlot(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -601,7 +602,7 @@ class OWProductionPlot(OWWidget):
                  callback=self._on_setting_changed)
         
         # Title
-        title_box = gui.widgetBox(self.controlArea, "Titles & axis labels")
+        title_box = gui.widgetBox(self.controlArea, "Titles && axis labels")
         gui.lineEdit(title_box, self, "title", label="Title:",
                      callback=self._on_setting_changed)
         gui.lineEdit(title_box, self, "x_axis_title", label="X axis:",
@@ -690,11 +691,12 @@ class OWProductionPlot(OWWidget):
         self.commit.now()
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _has_year_column(self) -> bool:

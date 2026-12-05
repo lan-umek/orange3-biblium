@@ -148,6 +148,8 @@ class OWCitationVelocity(OWWidget):
     class Outputs:
         metrics = Output("Per-paper Metrics", Table, doc="Velocity metrics per paper")
         summary = Output("Summary", Table, doc="Trend counts summary")
+        selected = Output("Selected Documents", Table,
+                          doc="Input documents with the chosen trend, or those selected in the table")
 
     use_openalex = settings.Setting(False)
     max_papers = settings.Setting(500)
@@ -168,6 +170,7 @@ class OWCitationVelocity(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
         self._worker: Optional[VelocityWorker] = None
@@ -217,6 +220,20 @@ class OWCitationVelocity(OWWidget):
         self.oa_cb.toggled.connect(lambda c: setattr(self, "use_openalex", c))
         box.layout().addWidget(self.oa_cb)
 
+        sel_box = gui.widgetBox(self.controlArea, "Send on")
+        sel_box.layout().addWidget(QLabel("Documents with trend:"))
+        from AnyQt.QtWidgets import QComboBox
+        self.trend_combo = QComboBox()
+        self.trend_combo.addItem("(none)")
+        self.trend_combo.setToolTip(
+            "Sends the input documents with this trend to the output 'Selected Documents'.\n"
+            "Rows selected in the table take precedence over this choice.")
+        self.trend_combo.currentTextChanged.connect(lambda _t: self._send_selected())
+        sel_box.layout().addWidget(self.trend_combo)
+        self.sel_label = QLabel("")
+        self.sel_label.setWordWrap(True)
+        sel_box.layout().addWidget(self.sel_label)
+
         self.run_btn = QPushButton("Compute Velocity")
         self.run_btn.setMinimumHeight(34)
         self.run_btn.clicked.connect(self._compute)
@@ -244,6 +261,10 @@ class OWCitationVelocity(OWWidget):
         tbox = gui.widgetBox(self.mainArea, "Per-paper Velocity")
         self.metrics_table = QTableWidget()
         self.metrics_table.setMinimumHeight(280)
+        from AnyQt.QtWidgets import QAbstractItemView
+        self.metrics_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.metrics_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.metrics_table.itemSelectionChanged.connect(self._send_selected)
         tbox.layout().addWidget(self.metrics_table)
 
     @Inputs.data
@@ -301,7 +322,17 @@ class OWCitationVelocity(OWWidget):
         self._result = res
         metrics_df = self._metrics_df(res)
         summary_df = self._summary_df(res)
+        self._metrics = metrics_df
+        self._input_rows = self._match_input_rows(res)
         self._fill_table(metrics_df)
+        current = self.trend_combo.currentText()
+        self.trend_combo.blockSignals(True)
+        self.trend_combo.clear()
+        trends_found = sorted(set(metrics_df["Trend"])) if "Trend" in metrics_df else []
+        self.trend_combo.addItems(["(none)"] + trends_found)
+        if current in trends_found:
+            self.trend_combo.setCurrentText(current)
+        self.trend_combo.blockSignals(False)
         trend_txt = ", ".join(f"{k}: {v}" for k, v in res.trend_counts.items())
         self.summary_label.setText(
             f"Analyzed <b>{res.n_analyzed}</b>/{res.n_papers} papers "
@@ -311,6 +342,61 @@ class OWCitationVelocity(OWWidget):
         self.Information.done(f"Analyzed {res.n_analyzed} papers")
         self.Outputs.metrics.send(_df_to_table(metrics_df))
         self.Outputs.summary.send(_df_to_table(summary_df))
+        self._send_selected()
+
+    def _match_input_rows(self, res):
+        """Row of the input table for every analysed paper (by DOI, else by
+        title); None where a paper cannot be traced back."""
+        df = self._df
+        if df is None:
+            return []
+
+        def norm(v):
+            return "".join(ch for ch in str(v).lower() if ch.isalnum())
+
+        doi_col = next((c for c in ("DOI", "doi") if c in df.columns), None)
+        title_col = next((c for c in ("Title", "title", "TI", "Document Title") if c in df.columns), None)
+        by_doi = {}
+        by_title = {}
+        if doi_col:
+            for i, v in enumerate(df[doi_col]):
+                key = str(v).lower().replace("https://doi.org/", "").strip()
+                if key and key not in ("nan", "none"):
+                    by_doi.setdefault(key, i)
+        if title_col:
+            for i, v in enumerate(df[title_col]):
+                by_title.setdefault(norm(v), i)
+        rows = []
+        for m in res.metrics:
+            doi = str(getattr(m, "doi", "") or "").lower().replace("https://doi.org/", "").strip()
+            row = by_doi.get(doi) if doi else None
+            if row is None:
+                row = by_title.get(norm(getattr(m, "title", "")))
+            rows.append(row)
+        return rows
+
+    def _send_selected(self):
+        """Documents selected in the table, or else those with the chosen trend."""
+        metrics = getattr(self, "_metrics", None)
+        rows = getattr(self, "_input_rows", [])
+        if metrics is None or self._data is None or not rows:
+            self.Outputs.selected.send(None)
+            self.sel_label.setText("")
+            return
+        picked = sorted({i.row() for i in self.metrics_table.selectedItems()})
+        how = "selected in the table"
+        if not picked:
+            trend = self.trend_combo.currentText()
+            if trend and trend != "(none)" and "Trend" in metrics:
+                picked = [i for i, t in enumerate(metrics["Trend"]) if t == trend]
+                how = f"with trend '{trend}'"
+        idx = sorted({rows[i] for i in picked if i < len(rows) and rows[i] is not None})
+        if not idx:
+            self.Outputs.selected.send(None)
+            self.sel_label.setText("")
+            return
+        self.sel_label.setText(f"{len(idx)} documents {how} sent on")
+        self.Outputs.selected.send(self._data[idx])
 
     @staticmethod
     def _metrics_df(res) -> pd.DataFrame:

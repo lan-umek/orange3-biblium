@@ -147,6 +147,11 @@ class OWLogisticRegression(OWWidget):
     kw_top_n = settings.Setting(20)
     kw_min_occ = settings.Setting(3)
     kw_remove_stopwords = settings.Setting(True)
+    tgt_top_n = settings.Setting(5)      # indicators made from a structured target
+    tgt_min_docs = settings.Setting(5)
+    fs_mode = settings.Setting(1)        # 0 off, 1 when the fit fails, 2 always
+    fs_max = settings.Setting(0)         # 0 = no limit
+    fs_corr = settings.Setting(0.95)
 
     want_main_area = True
     resizing_enabled = True
@@ -164,6 +169,7 @@ class OWLogisticRegression(OWWidget):
 
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         self._data = None
         self._df = None
         self._num_cols: List[str] = []
@@ -180,6 +186,15 @@ class OWLogisticRegression(OWWidget):
         self.pos_combo.currentTextChanged.connect(lambda t: setattr(self, "positive_class", t))
         grid.addWidget(self.pos_combo, 1, 1)
         box.layout().addLayout(grid)
+        self.target_note = QLabel(""); self.target_note.setWordWrap(True)
+        self.target_note.setStyleSheet("color: #555;")
+        box.layout().addWidget(self.target_note)
+        gui.spin(box, self, "tgt_top_n", 1, 30, label="Items modelled (structured target):",
+                 tooltip="A target that lists several items per document (keywords, authors, "
+                         "countries), free text or more than two categories is turned into "
+                         "0/1 indicators of its most frequent items; each gets its own model "
+                         "and tab.")
+        gui.spin(box, self, "tgt_min_docs", 1, 1000, label="… found in at least (documents):")
 
         mtbox = gui.widgetBox(self.controlArea, "Additional targets (one tab each)")
         mtbox.layout().addWidget(QLabel(
@@ -234,6 +249,19 @@ class OWLogisticRegression(OWWidget):
         self.firth_cb.toggled.connect(lambda c: setattr(self, "use_firth", c))
         obox.layout().addWidget(self.firth_cb)
 
+        fbox = gui.widgetBox(self.controlArea, "Feature selection")
+        gui.comboBox(fbox, self, "fs_mode", label="Use:", orientation="horizontal",
+                     items=["Never", "When the model cannot be fitted", "Always"],
+                     sendSelectedValue=False,
+                     tooltip="Removes constant predictors, near-duplicates and linear "
+                             "combinations of other predictors, which make the matrix "
+                             "singular. The 'Feature selection' tab lists what was "
+                             "removed and why.")
+        gui.spin(fbox, self, "fs_max", 0, 500, label="Keep at most (0 = no limit):",
+                 tooltip="Keep only this many predictors, those most associated with the target.")
+        gui.doubleSpin(fbox, self, "fs_corr", 0.5, 1.0, 0.01,
+                       label="Treat as duplicates above |r|:")
+
         self.run_btn = QPushButton("Fit model")
         self.run_btn.setMinimumHeight(34)
         self.run_btn.clicked.connect(self._fit)
@@ -267,7 +295,23 @@ class OWLogisticRegression(OWWidget):
         self.target_col = t
         self.pos_combo.blockSignals(True)
         self.pos_combo.clear()
+        kind = "binary"
         if self._df is not None and t in self._df.columns:
+            try:
+                from orangebib.featureselect import target_kind
+                kind = target_kind(pd.Series(self._df[t]))
+            except Exception:  # noqa: BLE001
+                kind = "binary"
+        self.target_note.setText({
+            "list": "This column lists several items per document. A model is fitted for each "
+                    "of its most frequent items (present / absent), one tab each.",
+            "text": "This is free text. A model is fitted for each of its most frequent words "
+                    "(present / absent), one tab each.",
+            "classes": "This column has more than two values. A model is fitted for each of "
+                       "the most frequent ones (this value / any other), one tab each.",
+        }.get(kind, ""))
+        self.pos_combo.setEnabled(kind == "binary")
+        if self._df is not None and t in self._df.columns and kind == "binary":
             vals = [str(v) for v in pd.Series(self._df[t]).dropna().unique()]
             self.pos_combo.addItems(vals)
             if self.positive_class in vals:
@@ -477,6 +521,39 @@ class OWLogisticRegression(OWWidget):
         X = df[preds].astype(float)
         if self.standardize:
             X = (X - X.mean()) / X.std(ddof=0).replace(0, 1)
+        from orangebib import featureselect as _fs
+        note = ""
+
+        def _select(X):
+            kept, dropped = _fs.select_predictors(
+                X, y, max_features=self.fs_max, corr_threshold=self.fs_corr)
+            self._fs_tables[target] = _fs.selection_table(X, y, kept, dropped)
+            if not kept:
+                raise ValueError("feature selection removed every predictor")
+            return X[kept], len(dropped)
+
+        if self.fs_mode == 2:
+            X, n_dropped = _select(X)
+            if n_dropped:
+                note = f" Feature selection removed {n_dropped} predictors (see the tab)."
+        try:
+            return self._fit_matrix(target, pos, df, X, y, note)
+        except Exception as exc:  # noqa: BLE001
+            if self.fs_mode != 1 or not _fs.is_singular_error(exc):
+                if _fs.is_singular_error(exc) and self.fs_mode == 0:
+                    raise ValueError(
+                        f"{exc}. The predictors are linearly dependent; set "
+                        "'Feature selection' to remove the redundant ones.") from exc
+                raise
+            X2, n_dropped = _select(X)
+            if not n_dropped:
+                raise
+            note = (f" The full model could not be fitted ({exc}); feature selection "
+                    f"removed {n_dropped} predictors (see the tab).")
+            return self._fit_matrix(target, pos, df, X2, y, note)
+
+    def _fit_matrix(self, target, pos, df, X, y, note=""):
+        """Fit on a prepared predictor matrix. Returns (coef_df, summary, pred_df)."""
         if self.use_firth and HAS_FIRTH:
             fr = firth_logit(X.values, y, add_intercept=self.add_constant,
                              feature_names=list(X.columns))
@@ -485,7 +562,7 @@ class OWLogisticRegression(OWWidget):
                    if fr.null_log_likelihood else float("nan"))
             summary = (f"Target = <b>{target}</b> (positive = '{pos}'), n = {len(df)}. "
                        f"Firth penalized; pseudo-R² = {pr2:.3f}"
-                       + ("" if fr.converged else " (did not converge)") + ".")
+                       + ("" if fr.converged else " (did not converge)") + "." + note)
             beta = np.asarray(fr.coef, dtype=float)
             Xmat = (np.column_stack([np.ones(len(X)), X.values])
                     if self.add_constant else X.values)
@@ -500,7 +577,7 @@ class OWLogisticRegression(OWWidget):
         res = model.fit(disp=False, maxiter=200)
         coef_df = self._coef_table(res)
         summary = (f"Target = <b>{target}</b> (positive = '{pos}'), n = {len(df)}. "
-                   f"Pseudo-R² = {res.prsquared:.3f}, LLR p = {res.llr_pvalue:.3g}.")
+                   f"Pseudo-R² = {res.prsquared:.3f}, LLR p = {res.llr_pvalue:.3g}." + note)
         pred_df = df.copy()
         pred_df["pred_prob"] = res.predict(Xd)
         pred_df["pred_class"] = (pred_df["pred_prob"] >= 0.5).astype(int)
@@ -520,6 +597,32 @@ class OWLogisticRegression(OWWidget):
         # checked in the list below (deduplicated, combo first).
         targets = []
         combo_t = self.target_combo.currentText()
+        # indicator columns made from a structured target in an earlier fit
+        for old in getattr(self, "_indicator_cols", []):
+            if old in self._df.columns:
+                self._df = self._df.drop(columns=[old])
+        self._indicator_cols = []
+        indicator_note = ""
+        if combo_t and combo_t in self._df.columns:
+            from orangebib import featureselect as _fs
+            kind = _fs.target_kind(pd.Series(self._df[combo_t]))
+            if kind != "binary":
+                made = _fs.indicator_targets(pd.Series(self._df[combo_t]), self.tgt_top_n,
+                                             self.tgt_min_docs, kind)
+                if not made:
+                    self.Error.fit_error(
+                        f"no item of '{combo_t}' occurs in at least {self.tgt_min_docs} "
+                        "documents; lower the limit")
+                    return
+                for item, flags in made.items():
+                    name = f"{combo_t} = {item}"[:80]
+                    self._df[name] = np.where(flags == 1, "yes", "no")
+                    self._indicator_cols.append(name)
+                    targets.append(name)
+                indicator_note = (f"<b>{combo_t}</b> was turned into {len(made)} indicators "
+                                  f"(its most frequent items); each model predicts whether "
+                                  f"the item is present.<br>")
+                combo_t = ""
         if combo_t:
             targets.append(combo_t)
         for t in self._checked_targets():
@@ -529,6 +632,7 @@ class OWLogisticRegression(OWWidget):
             return
         # rebuild result tabs
         self.result_tabs.clear()
+        self._fs_tables = {}
         all_coef = []
         summaries = []
         first_pred = None
@@ -537,6 +641,8 @@ class OWLogisticRegression(OWWidget):
                 continue
             try:
                 pos = self.pos_combo.currentText() if len(targets) == 1 else None
+                if tgt in self._indicator_cols:
+                    pos = "yes"
                 coef_df, summ, pred_df = self._fit_one(tgt, pos)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("logit fit failed for %s", tgt)
@@ -544,7 +650,8 @@ class OWLogisticRegression(OWWidget):
                 continue
             tbl = QTableWidget()
             self._fill_table(tbl, coef_df)
-            self.result_tabs.addTab(tbl, str(tgt)[:20])
+            self.result_tabs.addTab(tbl, (str(tgt).split(" = ", 1)[-1]
+                                          if tgt in self._indicator_cols else str(tgt))[:24])
             cd = coef_df.copy(); cd.insert(0, "Target", tgt)
             all_coef.append(cd)
             summaries.append(summ)
@@ -575,12 +682,23 @@ class OWLogisticRegression(OWWidget):
             stab = QTableWidget()
             self._fill_table(stab, piv)
             self.result_tabs.addTab(stab, "Summary")
+        if self._fs_tables:
+            parts = []
+            for tgt, tab in self._fs_tables.items():
+                tab = tab.copy()
+                if len(self._fs_tables) > 1:
+                    tab.insert(0, "Target", tgt)
+                parts.append(tab)
+            fs_table = QTableWidget()
+            self._fill_table(fs_table, pd.concat(parts, ignore_index=True))
+            self.result_tabs.addTab(fs_table, "Feature selection")
         # keep the legacy single coef_table reference pointing at the first tab
         if self.result_tabs.count():
             w = self.result_tabs.widget(0)
             if isinstance(w, QTableWidget):
                 self.coef_table = w
-        self.summary_label.setText("<br>".join(summaries) if summaries else "No model fitted")
+        self.summary_label.setText(
+            indicator_note + ("<br>".join(summaries) if summaries else "No model fitted"))
         self.status_label.setText("Done")
         if all_coef:
             self.Outputs.coefficients.send(_df_to_table(pd.concat(all_coef, ignore_index=True)))

@@ -35,6 +35,7 @@ entity-based document selector.
 - **Top N** — keep only the N most frequent entities.
 - **Min Count** — drop entities occurring fewer than this many times.
 - **Min n-gram / Max n-gram** — n-gram length range (for the text n-gram modes).
+- *All Keywords* counts the union of author and index keywords; placeholder values are left out; growth columns are available.
 
 **Actions:** `Count Entities`, `Select All` / `Clear Selection` (preview rows → Selected Documents).
 

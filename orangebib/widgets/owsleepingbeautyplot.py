@@ -571,6 +571,33 @@ class TrajectoryPlot(pg.PlotWidget):
 # MAIN WIDGET
 # =============================================================================
 
+def _parse_history(history):
+    """Yearly citations as {year: count} with integer keys, from a dict or
+    from its text form (JSON or Python literal); {} when it cannot be read."""
+    if isinstance(history, str):
+        text = history.strip()
+        if not text:
+            return {}
+        try:
+            import json
+            history = json.loads(text)
+        except Exception:  # noqa: BLE001
+            try:
+                import ast
+                history = ast.literal_eval(text)
+            except Exception:  # noqa: BLE001
+                return {}
+    if not isinstance(history, dict):
+        return {}
+    out = {}
+    for year, count in history.items():
+        try:
+            out[int(float(year))] = int(float(count))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class OWSleepingBeautyPlot(OWWidget):
     """Interactive PyQtGraph visualization of Sleeping Beauty results."""
     
@@ -597,7 +624,8 @@ class OWSleepingBeautyPlot(OWWidget):
     class Error(OWWidget.Error):
         no_data = Msg("No input data")
         no_pyqtgraph = Msg("PyQtGraph required for plotting")
-        missing_columns = Msg("Data must have beauty_coefficient column")
+        missing_columns = Msg("No beauty coefficient in the data: connect the 'Sleeping Beauties' "
+                              "output of the Sleeping Beauty widget")
     
     class Warning(OWWidget.Warning):
         no_citation_history = Msg("No citation_history - trajectory plots unavailable")
@@ -607,6 +635,7 @@ class OWSleepingBeautyPlot(OWWidget):
     
     def __init__(self):
         super().__init__()
+        from orangebib.uihelp import visible_scrollbar; visible_scrollbar(self)
         
         self._data: Optional[Table] = None
         self._df: Optional[pd.DataFrame] = None
@@ -713,6 +742,7 @@ class OWSleepingBeautyPlot(OWWidget):
         """Handle paper selection."""
         self.selected_paper_index = row
         self._update_single_trajectory()
+        self._highlight_paper()
     
     def _on_selection_changed(self, indices: List[int]):
         """Handle selection from plots."""
@@ -753,6 +783,17 @@ class OWSleepingBeautyPlot(OWWidget):
         
         # Convert to DataFrame
         self._df = self._table_to_df(data)
+
+        # The Sleeping Beauty widget sends the documents with its measures in
+        # columns prefixed "sb_"; accept those names as well.
+        for col in list(self._df.columns):
+            if col.startswith("sb_") and col[3:] not in self._df.columns:
+                self._df[col[3:]] = self._df[col]
+        if "title" not in self._df.columns:
+            for col in ("Title", "TI", "Document Title"):
+                if col in self._df.columns:
+                    self._df["title"] = self._df[col]
+                    break
         
         # Check required columns
         if "beauty_coefficient" not in self._df.columns:
@@ -773,14 +814,15 @@ class OWSleepingBeautyPlot(OWWidget):
         self.sel_label.setText("Selected: 0 papers")
     
     def _table_to_df(self, table: Table) -> pd.DataFrame:
+        from orangebib.base import decode_column as _decode_column
         """Convert Orange Table to pandas DataFrame."""
         data = {}
         for var in table.domain.attributes:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.class_vars:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         for var in table.domain.metas:
-            data[var.name] = table.get_column(var)
+            data[var.name] = _decode_column(table, var)
         return pd.DataFrame(data)
     
     def _populate_paper_list(self):
@@ -820,6 +862,86 @@ class OWSleepingBeautyPlot(OWWidget):
         self._update_intensity_histogram()
         self._update_multi_trajectory()
         self._update_single_trajectory()
+        self._highlight_paper()
+
+    HIGHLIGHT = "#111827"
+
+    def _highlight_paper(self):
+        """Mark the paper chosen under 'Single paper' in every view: a line at
+        its value in the histograms and the year chart, a ring in the scatter
+        plot and a thick black curve among the trajectories."""
+        for plot, item in getattr(self, "_hl_items", []):
+            try:
+                plot.removeItem(item)
+            except Exception:  # noqa: BLE001
+                pass
+        self._hl_items = []
+        if self._df is None or not len(self._df) or not HAS_PYQTGRAPH:
+            return
+        idx = min(max(0, int(self.selected_paper_index)), len(self._df) - 1)
+        row = self._df.iloc[idx]
+        name = str(row.get("title", "") or f"paper {idx + 1}")[:40]
+        pen = pg.mkPen(self.HIGHLIGHT, width=3)
+
+        def add(plot, item):
+            plot.addItem(item)
+            self._hl_items.append((plot, item))
+
+        def number(key):
+            try:
+                v = float(row.get(key))
+            except (TypeError, ValueError):
+                return None
+            return v if v == v and abs(v) != float("inf") else None
+
+        def vline(plot, x, text):
+            line = pg.InfiniteLine(pos=x, angle=90, pen=pen)
+            line.setZValue(50)
+            add(plot, line)
+            label = pg.InfLineLabel(line, text=text, position=0.85, color=self.HIGHLIGHT,
+                                    fill=(255, 255, 255, 220))
+            self._hl_items.append((plot, label))
+
+        try:
+            b = number("beauty_coefficient")
+            if b is not None:
+                vline(self.hist_b, b, f"{name}\nB = {b:.1f}")
+            inten = number("awakening_intensity")
+            if inten is not None:
+                vline(self.hist_intensity, inten, f"{name}\nintensity = {inten:.2f}")
+            sleep = number("sleep_duration")
+            if b is not None and sleep is not None:
+                ring = pg.ScatterPlotItem(x=[sleep], y=[b], size=26, symbol="o",
+                                          brush=pg.mkBrush(None), pen=pen)
+                ring.setZValue(50)
+                add(self.scatter_sleep_b, ring)
+                tag = pg.TextItem(name, color=self.HIGHLIGHT, anchor=(0, 1),
+                                  fill=(255, 255, 255, 220))
+                tag.setPos(sleep, b)
+                tag.setZValue(51)
+                add(self.scatter_sleep_b, tag)
+            year = number("publication_year")
+            bars = getattr(self.bar_pubyear, "_bars", [])
+            if year is not None and bars:
+                pos = next((bar["x"] for bar in bars
+                            if str(bar["label"]) == str(int(year))), None)
+                if pos is not None:
+                    vline(self.bar_pubyear, pos, f"{name}\n{int(year)}")
+            if "citation_history" in self._df.columns:
+                history = _parse_history(row.get("citation_history"))
+                if history:
+                    years = sorted(int(y) for y in history)
+                    cites = [float(history[y]) if y in history else float(history[str(y)])
+                             for y in years]
+                    top = max(cites) if cites else 0
+                    if self.normalize_trajectories and top > 0:
+                        cites = [c / top for c in cites]
+                    curve = pg.PlotDataItem(x=years, y=cites, pen=pg.mkPen(self.HIGHLIGHT, width=4),
+                                            name=f"▶ {name}")
+                    curve.setZValue(50)
+                    add(self.traj_multi, curve)
+        except Exception:  # noqa: BLE001  (a missing highlight must not break the plots)
+            logger.exception("highlighting the selected paper failed")
     
     def _update_b_histogram(self):
         """Update B coefficient histogram."""
@@ -923,19 +1045,12 @@ class OWSleepingBeautyPlot(OWWidget):
             if history is None:
                 continue
             
-            # Parse if string
-            if isinstance(history, str):
-                try:
-                    import json
-                    history = json.loads(history.replace("'", '"'))
-                except:
-                    continue
-            
-            if not isinstance(history, dict):
+            history = _parse_history(history)
+            if not history:
                 continue
             
-            years = sorted([int(y) for y in history.keys()])
-            citations = [int(history[y]) for y in years]
+            years = sorted(history)
+            citations = [history[y] for y in years]
             
             trajectories.append({
                 'years': years,
@@ -960,16 +1075,8 @@ class OWSleepingBeautyPlot(OWWidget):
             self.traj_single.clear()
             return
         
-        # Parse if string
-        if isinstance(history, str):
-            try:
-                import json
-                history = json.loads(history.replace("'", '"'))
-            except:
-                self.traj_single.clear()
-                return
-        
-        if not isinstance(history, dict):
+        history = _parse_history(history)
+        if not history:
             self.traj_single.clear()
             return
         

@@ -26,5 +26,6 @@ Animated widget — best viewed live in Orange.
 - **Periods** — number of time slices.
 - **Min edge weight** — prune weak edges.
 - **Speed (ms)** — animation frame interval.
+- **Export this period…** / **Export all periods…** — the network of the period shown, or one file per period, as Pajek, GraphML, GEXF or CSV.
 
 **Actions:** `▶ Play`, `⟲` (restart), `⬇ Export animation (GIF)`.
