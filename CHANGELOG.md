@@ -190,6 +190,9 @@
   *Network* is always coloured by groups.
 
 ### Fixed
+- **pandas 3**: text columns were recognised by the type name "object", which
+  pandas 3 no longer uses; ten widgets then offered no text columns, and
+  *Selected Documents* in Performance Plot could find no column.
 - **Race Bar Chart**: a setting named `metric` replaced the method of the same
   name that Qt calls while painting a widget, which filled the log with
   errors and could crash the widget. Renamed, and a test now rejects setting

@@ -508,7 +508,7 @@ class OWSetupGroups(OWWidget):
         probes = [c for c in probe_cols if c in cols]
         if not probes:
             # Fallback: sample first few object columns
-            probes = [c for c in cols if self._df[c].dtype == 'object'][:5]
+            probes = [c for c in cols if (not pd.api.types.is_numeric_dtype(self._df[c]))][:5]
         
         # Count how many probe columns contain each separator
         scores = {"; ": 0, "|": 0, ";": 0}
@@ -1101,7 +1101,7 @@ class OWSetupGroups(OWWidget):
         else:
             # Fallback: all object columns
             self.multiitem_combo.addItems(
-                [c for c in cols if self._df[c].dtype == 'object'] or cols
+                [c for c in cols if (not pd.api.types.is_numeric_dtype(self._df[c]))] or cols
             )
         
         self.multiitem_combo.blockSignals(False)
@@ -1174,7 +1174,7 @@ class OWSetupGroups(OWWidget):
             if col in text_priority:
                 continue
             try:
-                if self._df[col].dtype == 'object':
+                if (not pd.api.types.is_numeric_dtype(self._df[col])):
                     avg_len = self._df[col].dropna().astype(str).str.len().mean()
                     if avg_len > 50:
                         text_auto.append(col)

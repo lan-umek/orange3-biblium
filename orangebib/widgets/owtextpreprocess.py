@@ -69,7 +69,7 @@ def _df_to_table(df: Optional[pd.DataFrame]) -> Optional[Table]:
     attrs, metas, X, M = [], [], [], []
     for c in df.columns:
         s = pd.to_numeric(df[c], errors="coerce")
-        if s.notna().mean() > 0.8 and df[c].dtype != object:
+        if s.notna().mean() > 0.8 and pd.api.types.is_numeric_dtype(df[c]):
             attrs.append(ContinuousVariable(str(c))); X.append(s.fillna(0).values)
         else:
             metas.append(StringVariable(str(c))); M.append(df[c].astype(str).values)
@@ -267,7 +267,7 @@ class OWTextPreprocess(OWWidget):
         if self._df is not None and not self._df.empty:
             cols = [c for c in TEXT_CANDIDATES if c in self._df.columns]
             cols += [c for c in self._df.columns if c not in cols and
-                     self._df[c].dtype == object]
+                     (not pd.api.types.is_numeric_dtype(self._df[c]))]
             self.col_combo.addItems(cols)
             if self.column_name in cols:
                 self.col_combo.setCurrentText(self.column_name)

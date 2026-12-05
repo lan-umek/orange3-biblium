@@ -131,7 +131,7 @@ def _df_to_table(df: Optional[pd.DataFrame]) -> Optional[Table]:
     attrs, metas, X, M = [], [], [], []
     for c in df.columns:
         s = pd.to_numeric(df[c], errors="coerce")
-        if s.notna().mean() > 0.95 and df[c].dtype != object:
+        if s.notna().mean() > 0.95 and pd.api.types.is_numeric_dtype(df[c]):
             attrs.append(ContinuousVariable(str(c))); X.append(s.fillna(0).values)
         else:
             metas.append(StringVariable(str(c))); M.append(df[c].astype(str).values)

@@ -571,7 +571,7 @@ class OWGroupAssociations(OWWidget):
         gm = self._df[group_cols].copy(); gm.columns = self._group_names
         for c in gm.columns:
             col = gm[c]
-            if col.dtype == object:
+            if (not pd.api.types.is_numeric_dtype(col)):
                 cl = col.astype(str).str.strip().str.lower()
                 gm[c] = cl.map({"yes": 1, "no": 0, "true": 1, "false": 0,
                                  "1": 1, "0": 0, "1.0": 1, "0.0": 0}

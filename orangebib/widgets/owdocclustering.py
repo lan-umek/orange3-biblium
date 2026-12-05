@@ -224,7 +224,7 @@ class OWDocClustering(OWWidget):
             if self._df is not None:
                 cols = [c for c in cands if c in self._df.columns]
                 if combo is self.text_combo and not cols:
-                    cols = [c for c in self._df.columns if self._df[c].dtype == object]
+                    cols = [c for c in self._df.columns if (not pd.api.types.is_numeric_dtype(self._df[c]))]
                 combo.addItems(cols)
                 cur = getattr(self, attr)
                 if cur in cols:

@@ -283,7 +283,10 @@ def find_entity_column(df: pd.DataFrame, entity_names: Iterable[str],
             candidates += [c for c in columns if c in df.columns and c not in candidates]
             break
     if not candidates:
-        candidates = [c for c in df.columns if df[c].dtype == object]
+        # every text column (pandas 3 calls their type "str", not "object")
+        candidates = [c for c in df.columns
+                      if not pd.api.types.is_numeric_dtype(df[c])
+                      and not pd.api.types.is_bool_dtype(df[c])]
     sample = df.head(2000)
     best, best_hits = None, 0
     for col in candidates:

@@ -224,7 +224,7 @@ class OWSDGDrift(OWWidget):
         if self._df is not None and not self._df.empty:
             cols = [c for c in TEXT_CANDIDATES if c in self._df.columns]
             cols += [c for c in self._df.columns if c not in cols and
-                     self._df[c].dtype == object]
+                     (not pd.api.types.is_numeric_dtype(self._df[c]))]
             self.text_combo.addItems(cols)
             if self.text_col in cols:
                 self.text_combo.setCurrentText(self.text_col)
